@@ -235,7 +235,8 @@ end entity;
 
 ARCHITECTURE SYN OF dpram IS
 BEGIN
-	ram : entity work.dpram_dif  -- FES: direct entity instantiation names 'entity' (Quartus Pro) generic map(addr_width,data_width,addr_width,data_width,mem_init_file)
+	-- FES: direct entity instantiation names 'entity' (Quartus Pro)
+	ram : entity work.dpram_dif generic map(addr_width,data_width,addr_width,data_width,mem_init_file)
 	port map(clock,address_a,data_a,enable_a,wren_a,q_a,cs_a,address_b,data_b,enable_b,wren_b,q_b,cs_b);
 END SYN;
 
