@@ -149,48 +149,160 @@ BEGIN
 	q_a<= q0 when cs_a = '1' else (others => '1');
 	q_b<= q1 when cs_b = '1' else (others => '1');
 
-	altsyncram_component : altsyncram
-	GENERIC MAP (
-		address_reg_b => "CLOCK0",  -- FES: one clock (Agilex 5 has no two-clock true dual port)
-		byteena_reg_b => "CLOCK0",  -- FES
-		clock_enable_input_a => "BYPASS",  -- FES: no instance drives enable_a or enable_b
-		clock_enable_input_b => "BYPASS",  -- FES
-		clock_enable_output_a => "BYPASS",
-		clock_enable_output_b => "BYPASS",
-		indata_reg_b => "CLOCK0",  -- FES
-		intended_device_family => "Cyclone V",
-		lpm_type => "altsyncram",
-		numwords_a => 2**addr_width_a,
-		numwords_b => 2**addr_width_b,
-		operation_mode => "BIDIR_DUAL_PORT",
-		outdata_aclr_a => "NONE",
-		outdata_aclr_b => "NONE",
-		outdata_reg_a => "UNREGISTERED",
-		outdata_reg_b => "UNREGISTERED",
-		power_up_uninitialized => "FALSE",
-		read_during_write_mode_port_a => "NEW_DATA_WITH_NBE_READ",  -- FES: Agilex 5 has no NO_NBE_READ (no byte masks here, so the same)
-		read_during_write_mode_port_b => "NEW_DATA_WITH_NBE_READ",  -- FES
-		init_file => mem_init_file, 
-		widthad_a => addr_width_a,
-		widthad_b => addr_width_b,
-		width_a => data_width_a,
-		width_b => data_width_b,
-		width_byteena_a => 1,
-		width_byteena_b => 1,
-		wrcontrol_wraddress_reg_b => "CLOCK0"  -- FES
-	)
-	PORT MAP (
-		address_a => address_a,
-		address_b => address_b,
-		clock0 => clock,
-		clock1 => '1',  -- FES: both ports run on clock0
-		data_a => data_a,
-		data_b => data_b,
-		wren_a => wren_a and cs_a,
-		wren_b => wren_b and cs_b,
-		q_a => q0,
-		q_b => q1
-	);
+	same_width : if data_width_a = data_width_b generate
+		altsyncram_component : altsyncram
+		GENERIC MAP (
+			address_reg_b => "CLOCK0",  -- FES: one clock (Agilex 5 has no two-clock true dual port)
+			byteena_reg_b => "CLOCK0",  -- FES
+			clock_enable_input_a => "BYPASS",  -- FES: no instance drives enable_a or enable_b
+			clock_enable_input_b => "BYPASS",  -- FES
+			clock_enable_output_a => "BYPASS",
+			clock_enable_output_b => "BYPASS",
+			indata_reg_b => "CLOCK0",  -- FES
+			intended_device_family => "Cyclone V",
+			lpm_type => "altsyncram",
+			numwords_a => 2**addr_width_a,
+			numwords_b => 2**addr_width_b,
+			operation_mode => "BIDIR_DUAL_PORT",
+			outdata_aclr_a => "NONE",
+			outdata_aclr_b => "NONE",
+			outdata_reg_a => "UNREGISTERED",
+			outdata_reg_b => "UNREGISTERED",
+			power_up_uninitialized => "FALSE",
+			read_during_write_mode_port_a => "NEW_DATA_WITH_NBE_READ",  -- FES: Agilex 5 has no NO_NBE_READ (no byte masks here, so the same)
+			read_during_write_mode_port_b => "NEW_DATA_WITH_NBE_READ",  -- FES
+			init_file => mem_init_file, 
+			widthad_a => addr_width_a,
+			widthad_b => addr_width_b,
+			width_a => data_width_a,
+			width_b => data_width_b,
+			width_byteena_a => 1,
+			width_byteena_b => 1,
+			wrcontrol_wraddress_reg_b => "CLOCK0"  -- FES
+		)
+		PORT MAP (
+			address_a => address_a,
+			address_b => address_b,
+			clock0 => clock,
+			clock1 => '1',  -- FES: both ports run on clock0
+			data_a => data_a,
+			data_b => data_b,
+			wren_a => wren_a and cs_a,
+			wren_b => wren_b and cs_b,
+			q_a => q0,
+			q_b => q1
+		);
+
+	end generate;
+
+	-- FES: Agilex 5's true dual port has one width on both ports. Upstream's
+	-- mixed widths here (ARAM and BSRAM 8/16, OAM 16/32) are always port b
+	-- twice port a's width with one address bit fewer, so two port-a-wide
+	-- halves stand in: port b reads and writes both, port a the half its
+	-- address bit 0 picks (low address in the low half, as altsyncram's
+	-- mixed widths), and its q follows the half registered with its address.
+	double_width : if data_width_b = 2*data_width_a generate
+		signal q_a_lo, q_a_hi : std_logic_vector((data_width_a - 1) downto 0);
+		signal a0_reg : std_logic := '0';
+	begin
+		assert addr_width_a = addr_width_b + 1 report "dpram_dif: port a must have one address bit more" severity failure;
+		assert mem_init_file = " " report "dpram_dif: no init file with mixed widths" severity failure;
+		process (clock)
+		begin
+			if rising_edge(clock) then
+				a0_reg <= address_a(0);
+			end if;
+		end process;
+		q0 <= q_a_hi when a0_reg = '1' else q_a_lo;
+
+			ram_lo : altsyncram
+			GENERIC MAP (
+				address_reg_b => "CLOCK0",  -- FES: one clock (Agilex 5 has no two-clock true dual port)
+				byteena_reg_b => "CLOCK0",  -- FES
+				clock_enable_input_a => "BYPASS",  -- FES: no instance drives enable_a or enable_b
+				clock_enable_input_b => "BYPASS",  -- FES
+				clock_enable_output_a => "BYPASS",
+				clock_enable_output_b => "BYPASS",
+				indata_reg_b => "CLOCK0",  -- FES
+				intended_device_family => "Cyclone V",
+				lpm_type => "altsyncram",
+				numwords_a => 2**addr_width_b,
+				numwords_b => 2**addr_width_b,
+				operation_mode => "BIDIR_DUAL_PORT",
+				outdata_aclr_a => "NONE",
+				outdata_aclr_b => "NONE",
+				outdata_reg_a => "UNREGISTERED",
+				outdata_reg_b => "UNREGISTERED",
+				power_up_uninitialized => "FALSE",
+				read_during_write_mode_port_a => "NEW_DATA_WITH_NBE_READ",  -- FES: Agilex 5 has no NO_NBE_READ (no byte masks here, so the same)
+				read_during_write_mode_port_b => "NEW_DATA_WITH_NBE_READ",  -- FES
+				init_file => mem_init_file, 
+				widthad_a => addr_width_b,
+				widthad_b => addr_width_b,
+				width_a => data_width_a,
+				width_b => data_width_a,
+				width_byteena_a => 1,
+				width_byteena_b => 1,
+				wrcontrol_wraddress_reg_b => "CLOCK0"  -- FES
+			)
+			PORT MAP (
+				address_a => address_a(addr_width_a-1 downto 1),
+				address_b => address_b,
+				clock0 => clock,
+				clock1 => '1',  -- FES: both ports run on clock0
+				data_a => data_a,
+				data_b => data_b(data_width_a-1 downto 0),
+				wren_a => wren_a and cs_a and not address_a(0),
+				wren_b => wren_b and cs_b,
+				q_a => q_a_lo,
+				q_b => q1(data_width_a-1 downto 0)
+			);
+
+
+			ram_hi : altsyncram
+			GENERIC MAP (
+				address_reg_b => "CLOCK0",  -- FES: one clock (Agilex 5 has no two-clock true dual port)
+				byteena_reg_b => "CLOCK0",  -- FES
+				clock_enable_input_a => "BYPASS",  -- FES: no instance drives enable_a or enable_b
+				clock_enable_input_b => "BYPASS",  -- FES
+				clock_enable_output_a => "BYPASS",
+				clock_enable_output_b => "BYPASS",
+				indata_reg_b => "CLOCK0",  -- FES
+				intended_device_family => "Cyclone V",
+				lpm_type => "altsyncram",
+				numwords_a => 2**addr_width_b,
+				numwords_b => 2**addr_width_b,
+				operation_mode => "BIDIR_DUAL_PORT",
+				outdata_aclr_a => "NONE",
+				outdata_aclr_b => "NONE",
+				outdata_reg_a => "UNREGISTERED",
+				outdata_reg_b => "UNREGISTERED",
+				power_up_uninitialized => "FALSE",
+				read_during_write_mode_port_a => "NEW_DATA_WITH_NBE_READ",  -- FES: Agilex 5 has no NO_NBE_READ (no byte masks here, so the same)
+				read_during_write_mode_port_b => "NEW_DATA_WITH_NBE_READ",  -- FES
+				init_file => mem_init_file, 
+				widthad_a => addr_width_b,
+				widthad_b => addr_width_b,
+				width_a => data_width_a,
+				width_b => data_width_a,
+				width_byteena_a => 1,
+				width_byteena_b => 1,
+				wrcontrol_wraddress_reg_b => "CLOCK0"  -- FES
+			)
+			PORT MAP (
+				address_a => address_a(addr_width_a-1 downto 1),
+				address_b => address_b,
+				clock0 => clock,
+				clock1 => '1',  -- FES: both ports run on clock0
+				data_a => data_a,
+				data_b => data_b(data_width_a*2-1 downto data_width_a*1),
+				wren_a => wren_a and cs_a and address_a(0),
+				wren_b => wren_b and cs_b,
+				q_a => q_a_hi,
+				q_b => q1(data_width_a*2-1 downto data_width_a*1)
+			);
+
+	end generate;
 
 END SYN;
 
