@@ -7,4 +7,46 @@ an upstream file is marked `FES:` with its reason.
 
 ## Changes from upstream
 
-- (none yet)
+- No savestates and no MSU-1 yet: upstream keeps both in DDRAM (savestates at
+  $3F80.0000, MSU-1 audio and data streamed through it), which the FES MiSTer
+  shell does not offer yet. `DDRAM_*` are tied off; `ddram`, `hps_ext` (MSU-1's
+  HPS commands), `msu_audio`, `msu_data_store` and `savestate_ui` are not
+  built, and the savestate menu entries, hotkeys, SaveState button and info
+  strings are gone. The MSU-1 registers inside `main` stay, disabled.
+- Video: FES scales and places the picture itself, so the core gives the
+  shell its native picture (registered on its pixel enable, with the light
+  gun's target drawn over it as before) and its aspect ratio, with no
+  `video_mixer` or `video_freak`. Without the scandoubler a frame is 512
+  pixels wide unless Force 256px is on, as upstream's HDMI path. The menu loses
+  the options that only drove those helpers: scandoubler effects, vertical crop
+  and offset, scale, and the ARC aspect ratios.
+- PLL: `fes/pll_reconfig_profiles.json` gives the shell the NTSC and PAL
+  clock sets for `pll_cfg`'s two K values. The shell retunes its HVIO IOPLL
+  between them.
+- Altera MegaWizard files: `rtl/chip/CX4/cx4cache.vhd` (altdpram),
+  `rtl/chip/SA1/SA1MULT.vhd` (lpm_mult) and `rtl/chip/SPC7110/SPC7110_FIFO.vhd`
+  (scfifo) were generated files under Altera's licence, and altdpram is not
+  offered on Agilex 5. Each is rewritten in plain VHDL with the same ports
+  and behaviour (GPL-3.0-or-later), as is `rtl/mlab.vhd`, upstream's altdpram
+  wrapper.
+- Block RAM on Agilex 5: `rtl/bram.vhd`'s true dual port runs both ports on
+  one clock, because Agilex 5 has no two-clock true dual port. `dpram_dif`
+  already clocked both alike. `dpram_difclk`'s two users (the GSU cache and
+  the CX4 data RAM) give port a `not CLK` and port b `CLK`; port b now also
+  runs on `not CLK`. Its inputs are `CLK` registers, stable across the falling
+  edge, and its `q` only drives the SNES data bus, which the CPU samples many
+  clocks later. The true dual port's read during write is
+  `NEW_DATA_WITH_NBE_READ`, the same as upstream's `NO_NBE` without byte masks.
+  `spram` reads `OLD_DATA` during a write, as Agilex 5's single port has no
+  new-data mode: only the write's own clock sees the old word.
+- SDRAM: `rtl/sdram.sv` drives `SDRAM_DQ` from a registered word and enable
+  (Quartus Pro drives no inout procedurally), and starts after the PLL locks,
+  through a two-register synchroniser.
+- Quartus Pro (the DE25's toolchain) is stricter than Quartus Standard: a net
+  or variable is declared before its first use (the block at the top of
+  `SNES.sv`), only variables are assigned procedurally (`USER_OUT`'s and the
+  joypad inputs' always_comb), VHDL packages are analysed before the files that
+  use them (`rtl/chip/chip.qip`), a direct entity instantiation names `entity`
+  and comes after its entity, and `rtl/main.v` compiles as SystemVerilog.
+- `SNES.sdc` keeps only the derives. SNES's own constraints are reviewed in
+  fes as `config/port-sdc/mister.snes.sdc`.
