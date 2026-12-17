@@ -5,7 +5,7 @@ module sdram
 	output reg        SDRAM_DQML, // byte mask
 	output reg        SDRAM_DQMH, // byte mask
 	output reg  [1:0] SDRAM_BA,   // two banks
-	output            SDRAM_nCS,  // a single chip select
+	output reg        SDRAM_nCS,  // a single chip select (FES: reg, Quartus Pro assigns only variables procedurally)
 	output reg        SDRAM_nWE,  // write enable
 	output reg        SDRAM_nRAS, // row address select
 	output reg        SDRAM_nCAS, // columns address select
