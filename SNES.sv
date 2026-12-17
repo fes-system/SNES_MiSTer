@@ -23,6 +23,96 @@ module emu
 	`include "sys/emu_ports.vh"
 );
 
+// FES: Quartus Pro requires a net or variable to be declared before its first
+// use, so every one used before its declaration below is declared here.
+wire [63:0] reconfig_to_pll;
+wire [63:0] reconfig_from_pll;
+wire  [1:0] buttons;
+wire [63:0] status;
+wire [1:0] GUN_MODE;
+wire cart_download;
+wire spc_download;
+wire ssbin_download;
+reg new_vmode;
+reg        PAL;
+reg osd_btn = 0;
+reg status0_fall = 0;
+wire GSU_ACTIVE;
+wire turbo_allow;
+wire HVCNT_ATZERO;
+reg RESET_N = 0;
+reg [128:0] gg_code;
+wire gg_available;
+reg clearing_ram = 0;
+wire[23:0] ROM_ADDR;
+wire       ROM_OE_N;
+wire       ROM_WE_N;
+wire       ROM_WORD;
+wire[15:0] ROM_D;
+wire[15:0] ROM_Q;
+wire[16:0] WRAM_ADDR;
+wire       WRAM_CE_N;
+wire       WRAM_OE_N;
+wire       WRAM_WE_N;
+wire [7:0] WRAM_Q, WRAM_D;
+wire        VRAM_OE_N;
+wire [15:0] VRAM1_ADDR;
+wire        VRAM1_WE_N;
+wire  [7:0] VRAM1_D;
+wire  [7:0] VRAM1_Q;
+wire [15:0] VRAM2_ADDR;
+wire        VRAM2_WE_N;
+wire  [7:0] VRAM2_D;
+wire  [7:0] VRAM2_Q;
+wire [15:0] ARAM_ADDR;
+wire        ARAM_CE_N;
+wire        ARAM_WE_N;
+wire  [7:0] ARAM_Q, ARAM_D;
+wire [19:0] BSRAM_ADDR;
+wire        BSRAM_CE_N;
+wire        BSRAM_OE_N, BSRAM_WE_N;
+wire  [7:0] BSRAM_Q, BSRAM_D;
+wire [7:0] R_out,G_out,B_out;
+wire HSYNC_out;
+wire VSYNC_out;
+wire HBlank_out;
+wire VBlank_out;
+wire DOTCLK_out;
+reg  [7:0] R,G,B;
+wire FIELD,INTERLACE;
+reg  HSync, HSYNC;
+reg  VSync, VSYNC;
+reg  HBlank;
+reg  VBlank;
+wire HIGH_RES,V224_MODE;
+reg  DOTCLK;
+wire scandoubler;
+wire piano;
+wire [63:0] SNI_JOY;
+wire       JOY_STRB;
+wire [1:0] JOY1_DO_t;
+wire       JOY1_CLK;
+wire       JOY1_P6;
+wire       JOY2_CLK;
+wire       JOY2_P6;
+wire [1:0] LG_DO;
+wire [2:0] LG_TARGET;
+wire LG_T;
+wire raw_serial;
+logic [1:0] JOY1_DI; // FES: Quartus Pro assigns only variables procedurally
+logic [1:0] JOY2_DI;
+logic JOY2_P6_DI;
+reg bk_pending;
+reg bk_ena = 0;
+reg old_downloading = 0;
+reg  bk_loading = 0;
+reg  bk_state   = 0;
+wire [35:0] EXT_BUS;
+wire [1:0] ss_slot;
+wire [7:0] ss_info;
+wire ss_info_req;
+wire ss_status;
+
 assign ADC_BUS  = 'Z;
 
 assign AUDIO_S   = 1;
@@ -40,27 +130,18 @@ assign HDMI_BOB_DEINT = 0;
 
 assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 
+// FES: FES scales and places the picture itself, so the core gives its
+// native picture and its aspect ratio straight to the shell, with no
+// video_freak (crop and scale) or video_mixer (scandoubler, hq2x, gamma).
+// Full screen is a zero ratio, as upstream's.
 wire [1:0] ar       = status[33:32];
-wire       vcrop_en = status[39];
-wire [3:0] vcopt    = status[38:35];
-reg        en216p;
-reg  [4:0] voff;
+reg [12:0] arx, ary;
 always @(posedge CLK_VIDEO) begin
-	en216p <= ((HDMI_WIDTH == 1920) && (HDMI_HEIGHT == 1080) && !forced_scandoubler && !scale);
-	voff <= (vcopt < 6) ? {vcopt,1'b0} : ({vcopt,1'b0} - 5'd24);
+	arx <= (!ar) ? (V224_MODE ? 13'd64 : 13'd2048) : 13'd0;
+	ary <= (!ar) ? (V224_MODE ? 13'd49 : 13'd1673) : 13'd0;
 end
-
-wire vga_de;
-video_freak video_freak
-(
-	.*,
-	.VGA_DE_IN(vga_de),
-	.ARX((!ar) ? (V224_MODE ? 12'd64 : 12'd2048) : (ar - 1'd1)),
-	.ARY((!ar) ? (V224_MODE ? 12'd49 : 12'd1673) : 12'd0),
-	.CROP_SIZE((en216p & vcrop_en) ? 10'd216 : 10'd0),
-	.CROP_OFF(voff),
-	.SCALE(status[41:40])
-);
+assign VIDEO_ARX = arx;
+assign VIDEO_ARY = ary;
 
 ///////////////////////  CLOCK/RESET  ///////////////////////////////////
 
@@ -80,8 +161,6 @@ pll pll
 	.locked(clock_locked)
 );
 
-wire [63:0] reconfig_to_pll;
-wire [63:0] reconfig_from_pll;
 wire        cfg_waitrequest;
 reg         cfg_write;
 reg   [5:0] cfg_address;
@@ -133,7 +212,7 @@ always @(posedge CLK_50M) begin
 	end
 end
 
-wire reset = RESET | buttons[1] | status[0] | cart_download | spc_download | bk_loading | clearing_ram | msu_data_download;
+wire reset = RESET | buttons[1] | status[0] | cart_download | spc_download | bk_loading | clearing_ram; // FES: no MSU-1 data download
 
 ////////////////////////////  HPS I/O  //////////////////////////////////
 
@@ -145,14 +224,10 @@ wire reset = RESET | buttons[1] | status[0] | cart_download | spc_download | bk_
 
 `include "build_id.v"
 parameter CONF_STR = {
-	"SNES;SS3F800000:100000,UART31250,MIDI;",
+	"SNES;UART31250,MIDI;", // FES: no savestates until the shell offers DDRAM
 	"FS1,SFCSMCBINBS ;",
 	"FS4,SPC;",
-	"-;",
-	"O[50],Save state to SD,On,Off;",
-	"O[52:51],Savestate Slot,1,2,3,4;",
-	"d6R[47],Save state (Alt-F1);",
-	"d6R[48],Load state (F1);",
+	// FES: no savestate options (they live in DDRAM)
 	"-;",
 	"OEF,Video Region,Auto,NTSC,PAL;",
 	"O13,ROM Header,Auto,No Header,LoROM,HiROM,ExHiROM;",
@@ -167,12 +242,9 @@ parameter CONF_STR = {
 
 	"P1,Audio & Video;",
 	"P1-;",
-	"P1o01,Aspect Ratio,Original,Full Screen,[ARC1],[ARC2];",
-	"P1O9B,Scandoubler Fx,None,HQ2x,CRT 25%,CRT 50%,CRT 75%;",
+	"P1o01,Aspect Ratio,Original,Full Screen;", // FES: no ARC, scandoubler or effects
 	"P1-;",
-	"d5P1o7,Vertical Crop,Disabled,216p(5x);",
-	"d5P1o36,Crop Offset,0,2,4,8,10,12,-12,-10,-8,-6,-4,-2;",
-	"P1o89,Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
+	// FES: no vertical crop or scale options; FES places the picture
 	"P1oA,Force 256px,Off,On;",
 	"P1-;",
 	"P1OG,Pseudo Transparency,Blend,Off;",
@@ -183,7 +255,6 @@ parameter CONF_STR = {
 	"P2-;",
 	"P2O7,Swap Joysticks,No,Yes;",
 	"P2O8,SNAC,No,Yes;",
-	"P2O[53],State Ld/Sv,Start+Up/Down,Up/Down;",
 	"P2-;",
 	"P2oB,Miracle Piano,No,Yes;",
 	"P2OH,Multitap,Disabled,Port2;",
@@ -208,27 +279,11 @@ parameter CONF_STR = {
 
 	"-;",
 	"R0,Reset;",
-	"J1,A(SS Fire),B(SS Cursor),X(SS TurboSw),Y(SS Pause),LT(SS Cursor),RT(SS Fire),Select,Start,SaveState;",
-	"I,",
-	"Slot=DPAD|Save/Load=Pause+DPAD,",
-	"Active Slot 1,",
-	"Active Slot 2,",
-	"Active Slot 3,",
-	"Active Slot 4,",
-	"Save to state 1,",
-	"Restore state 1,",
-	"Save to state 2,",
-	"Restore state 2,",
-	"Save to state 3,",
-	"Restore state 3,",
-	"Save to state 4,",
-	"Restore state 4;",
+	"J1,A(SS Fire),B(SS Cursor),X(SS TurboSw),Y(SS Pause),LT(SS Cursor),RT(SS Fire),Select,Start;", // FES: no SaveState button or savestate info strings
 	"V,v",`BUILD_DATE
 };
 
-wire  [1:0] buttons;
-wire [63:0] status;
-wire [15:0] status_menumask = {ss_allow ,en216p, !GUN_MODE, ~turbo_allow, ~gg_available, ~GSU_ACTIVE, ~bk_ena};
+wire [15:0] status_menumask = {1'b0, 1'b0, !GUN_MODE, ~turbo_allow, ~gg_available, ~GSU_ACTIVE, ~bk_ena}; // FES: no savestates (bit 6), bit 5 was the 216p crop menu
 wire        forced_scandoubler;
 reg  [31:0] sd_lba;
 reg         sd_rd = 0;
@@ -316,7 +371,7 @@ hps_io #(.CONF_STR(CONF_STR), .WIDE(1)) hps_io
 );
 
 wire       GUN_BTN = status[27];
-wire [1:0] GUN_MODE = status[26:25];
+assign GUN_MODE = status[26:25];
 wire       GUN_TYPE = status[34];
 wire       GSU_TURBO = status[18];
 wire       GSU_FASTROM = ~status[46];
@@ -329,14 +384,11 @@ wire [2:0] LHRom_type = status[3:1];
 
 wire code_index = &ioctl_index;
 wire code_download = ioctl_download & code_index;
-wire cart_download = ioctl_download & ((ioctl_index[5:0] == 6'h01) | (ioctl_index[7:0] == 0));
-wire spc_download = ioctl_download & ioctl_index[5:0] == 6'h04;
-wire msu_audio_download = ioctl_download & ioctl_index[5:0] == 6'h02;
-wire msu_data_download  = ioctl_download & ioctl_index[5:0] == 6'h03;
-wire ssbin_download = ioctl_download & ((ioctl_index[5:0] == 6'h00) & (ioctl_index[7:6] == 2'd1));
+assign cart_download = ioctl_download & ((ioctl_index[5:0] == 6'h01) | (ioctl_index[7:0] == 0));
+assign spc_download = ioctl_download & ioctl_index[5:0] == 6'h04;
+assign ssbin_download = ioctl_download & ((ioctl_index[5:0] == 6'h00) & (ioctl_index[7:6] == 2'd1));
 
 
-reg new_vmode;
 always @(posedge clk_sys) begin
 	reg old_pal;
 	int to;
@@ -354,7 +406,6 @@ end
 
 //////////////////////////  ROM DETECT  /////////////////////////////////
 
-reg        PAL;
 reg  [7:0] rom_type;
 reg [23:0] rom_mask, ram_mask;
 reg  [3:0] ram_size;
@@ -411,8 +462,6 @@ always @(posedge clk_sys) begin
 	end
 end
 
-reg osd_btn = 0;
-reg status0_fall = 0;
 always @(posedge clk_sys) begin
 	integer timeout = 0;
 	reg     has_bootrom = 0;
@@ -438,16 +487,9 @@ end
 
 ////////////////////////////  SYSTEM  ///////////////////////////////////
 
-wire GSU_ACTIVE;
-wire turbo_allow;
 wire SNES_SYSCLKR_CE,SNES_SYSCLKF_CE;
 wire SNES_REFRESH;
 
-wire ss_avail;
-wire ss_ddr_ack, ss_ddr_req, ss_ddr_we;
-wire [63:0] ss_ddr_dout, ss_ddr_din;
-wire [21:3] ss_ddr_addr;
-wire [ 7:0] ss_ddr_be;
 
 reg [15:0] main_audio_l;
 reg [15:0] main_audio_r;
@@ -567,50 +609,49 @@ main main
 `endif
 
 	// MSU register handling
-	.MSU_TRACK_NUM(msu_track_num),
-	.MSU_TRACK_REQUEST(msu_track_request),
-	.MSU_TRACK_MOUNTING(msu_track_mounting),
-	.MSU_TRACK_MISSING(msu_track_missing),
-	.MSU_VOLUME(msu_volume),
-	.MSU_AUDIO_REPEAT(msu_audio_repeat),
-	.MSU_AUDIO_RESUME(msu_audio_resume),
-	.MSU_AUDIO_STOP(msu_audio_stop),
-	.MSU_AUDIO_PLAYING(msu_audio_playing),
-	.MSU_AUDIO_SECTOR(msu_audio_sector),
-	.MSU_RESUME_SECTOR(msu_resume_sector),
-	.MSU_AUDIO_LOOP_INDEX(msu_audio_loop_index),
-	.MSU_RESUME_LOOP_INDEX(msu_resume_loop_index),
-	.MSU_DATA_ADDR(msu_data_addr),
-	.MSU_DATA(msu_data),
-	.MSU_DATA_ACK(msu_data_ack),
-	.MSU_DATA_SEEK(msu_data_seek),
-	.MSU_DATA_REQ(msu_data_req),
-	.MSU_ENABLE(msu_enable),
+	.MSU_TRACK_NUM(),
+	.MSU_TRACK_REQUEST(),
+	.MSU_TRACK_MOUNTING(1'b0), // FES: no MSU-1 (its audio and data stream from DDRAM)
+	.MSU_TRACK_MISSING(1'b0),
+	.MSU_VOLUME(),
+	.MSU_AUDIO_REPEAT(),
+	.MSU_AUDIO_RESUME(),
+	.MSU_AUDIO_STOP(1'b0),
+	.MSU_AUDIO_PLAYING(),
+	.MSU_AUDIO_SECTOR(22'd0),
+	.MSU_RESUME_SECTOR(),
+	.MSU_AUDIO_LOOP_INDEX(32'd0),
+	.MSU_RESUME_LOOP_INDEX(),
+	.MSU_DATA_ADDR(),
+	.MSU_DATA(8'd0),
+	.MSU_DATA_ACK(1'b0),
+	.MSU_DATA_SEEK(),
+	.MSU_DATA_REQ(),
+	.MSU_ENABLE(1'b0),
 
-	.SS_SAVE(ss_save),
-	.SS_TOSD(~status[50]),
-	.SS_LOAD(ss_load),
-	.SS_SLOT(ss_slot),
-	.SS_AVAIL(ss_avail),
+	// FES: no savestates until the shell offers DDRAM
+	.SS_SAVE(1'b0),
+	.SS_TOSD(1'b0),
+	.SS_LOAD(1'b0),
+	.SS_SLOT(2'd0),
+	.SS_AVAIL(),
 
-	.SS_DDR_DI(ss_ddr_dout),
-	.SS_DDR_ACK(ss_ddr_ack),
-	.SS_DDR_DO(ss_ddr_din),
-	.SS_DDR_ADDR(ss_ddr_addr),
-	.SS_DDR_WE(ss_ddr_we),
-	.SS_DDR_BE(ss_ddr_be),
-	.SS_DDR_REQ(ss_ddr_req),
+	.SS_DDR_DI(64'd0),
+	.SS_DDR_ACK(1'b0),
+	.SS_DDR_DO(),
+	.SS_DDR_ADDR(),
+	.SS_DDR_WE(),
+	.SS_DDR_BE(),
+	.SS_DDR_REQ(),
 
 	.AUDIO_L(main_audio_l),
 	.AUDIO_R(main_audio_r)
 );
 
-assign AUDIO_L = audio_l;
-assign AUDIO_R = audio_r;
+assign AUDIO_L = main_audio_l; // FES: no MSU-1 audio to mix in
+assign AUDIO_R = main_audio_r;
 
-wire HVCNT_ATZERO;
 
-reg RESET_N = 0;
 reg RESET_REFRESH = 0;
 always @(posedge clk_sys) begin
 	reg [1:0] div;
@@ -629,8 +670,6 @@ end
 
 ////////////////////////////  CODES  ///////////////////////////////////
 
-reg [128:0] gg_code;
-wire gg_available;
 
 // Code layout:
 // {clock bit, code flags,     32'b address, 32'b compare, 32'b replace}
@@ -661,7 +700,6 @@ end
 ////////////////////////////  MEMORY  ///////////////////////////////////
 
 reg [17:0] mem_fill_addr;
-reg clearing_ram = 0;
 reg mem_fill_wait;
 always @(posedge clk_sys) begin
 	if(old_downloading & ~cart_download)
@@ -700,18 +738,7 @@ always @* begin
     endcase
 end
 
-wire[23:0] ROM_ADDR;
-wire       ROM_OE_N;
-wire       ROM_WE_N;
-wire       ROM_WORD;
-wire[15:0] ROM_D;
-wire[15:0] ROM_Q;
 
-wire[16:0] WRAM_ADDR;
-wire       WRAM_CE_N;
-wire       WRAM_OE_N;
-wire       WRAM_WE_N;
-wire [7:0] WRAM_Q, WRAM_D;
 
 wire[24:0]  SDRAM_SNI_ADDR;
 wire[7:0]   SDRAM_SNI_DATA;
@@ -781,7 +808,7 @@ sdram sdram
 	.SDRAM_nCAS(SDRAM_nCAS),
 	.SDRAM_CKE(SDRAM_CKE),
 
-	.init(0), //~clock_locked),
+	.init(~clock_locked), // FES: the SDRAM starts after the PLL locks (synchronised in rtl/sdram.sv)
 	.clk(clk_mem),
 	
 	.addr0(sdram_download_en ? sdram_download_addr : ROM_ADDR),
@@ -814,14 +841,10 @@ sdram sdram
 assign WRAM_Q = sdr_dout1[7:0];
 assign SDRAM_SNI_Q = sdr_sni_dout[7:0];
 
-wire        VRAM_OE_N;
 reg         VRAM_OE_N_DELAYED;
 always @(posedge clk_sys)
 	VRAM_OE_N_DELAYED <= VRAM_OE_N;
 	
-wire [15:0] VRAM1_ADDR;
-wire        VRAM1_WE_N;
-wire  [7:0] VRAM1_D;
 wire  [7:0] vram1_q;
 dpram #(15)	vram1
 (
@@ -835,11 +858,8 @@ dpram #(15)	vram1
 	.address_b(mem_fill_addr[14:0]),
 	.wren_b(mem_fill_we)
 );
-wire  [7:0] VRAM1_Q = !VRAM_OE_N && !VRAM_OE_N_DELAYED ? vram1_q : '1;
+assign VRAM1_Q = !VRAM_OE_N && !VRAM_OE_N_DELAYED ? vram1_q : '1;
 
-wire [15:0] VRAM2_ADDR;
-wire        VRAM2_WE_N;
-wire  [7:0] VRAM2_D;
 wire  [7:0] vram2_q;
 dpram #(15) vram2
 (
@@ -853,12 +873,8 @@ dpram #(15) vram2
 	.address_b(mem_fill_addr[14:0]),
 	.wren_b(mem_fill_we)
 );
-wire  [7:0] VRAM2_Q = !VRAM_OE_N && !VRAM_OE_N_DELAYED ? vram2_q : '1; 
+assign VRAM2_Q = !VRAM_OE_N && !VRAM_OE_N_DELAYED ? vram2_q : '1;
 
-wire [15:0] ARAM_ADDR;
-wire        ARAM_CE_N;
-wire        ARAM_WE_N;
-wire  [7:0] ARAM_Q, ARAM_D;
 dpram_dif #(16,8,15,16) aram
 (
 	.clock(clk_sys),
@@ -874,10 +890,6 @@ dpram_dif #(16,8,15,16) aram
 );
 
 localparam  BSRAM_BITS = 18; // 256Kbyte
-wire [19:0] BSRAM_ADDR;
-wire        BSRAM_CE_N;
-wire        BSRAM_OE_N, BSRAM_WE_N;
-wire  [7:0] BSRAM_Q, BSRAM_D;
 wire [19:0] BSRAM_SNI_ADDR;
 wire        BSRAM_SNI_RD, BSRAM_SNI_WR;
 wire [7:0]  BSRAM_SNI_D;
@@ -901,12 +913,6 @@ dpram_dif #(BSRAM_BITS,8,BSRAM_BITS-1,16) bsram
 
 ////////////////////////////  VIDEO  ////////////////////////////////////
 
-wire [7:0] R_out,G_out,B_out;
-wire HSYNC_out;
-wire VSYNC_out;
-wire HBlank_out;
-wire VBlank_out;
-wire DOTCLK_out;
 
 always @(posedge clk_sys) begin
 	DOTCLK <= DOTCLK_out;
@@ -921,14 +927,6 @@ always @(posedge clk_sys) begin
 	end
 end
 
-reg  [7:0] R,G,B;
-wire FIELD,INTERLACE;
-reg  HSync, HSYNC;
-reg  VSync, VSYNC;
-reg  HBlank;
-reg  VBlank;
-wire HIGH_RES,V224_MODE;
-reg  DOTCLK;
 
 reg interlace;
 reg ce_pix;
@@ -957,28 +955,40 @@ always @(posedge CLK_VIDEO) begin
 end
 
 assign VGA_F1 = interlace & FIELD;
-assign VGA_SL = {~interlace,~interlace}&sl[1:0];
+assign VGA_SL = 2'd0; // FES: no scanline effect
 
-wire [2:0] scale = status[11:9];
-wire [2:0] sl = scale ? scale - 1'd1 : 3'd0;
-wire       scandoubler = ~interlace && (scale || forced_scandoubler);
+// FES: no scandoubler: the core always gives the shell its native picture,
+// so a frame is 512 pixels wide unless Force 256px is on, as upstream's
+// output without the scandoubler.
+assign scandoubler = 1'b0;
 
-video_mixer #(.LINE_LENGTH(520), .GAMMA(1)) video_mixer
-(
-	.*,
-	.hq2x(scale==1),
-	.freeze_sync(),
-	.VGA_DE(vga_de),
-	.R((LG_TARGET && GUN_MODE && (!status[29] | LG_T)) ? {8{LG_TARGET[0]}} : R),
-	.G((LG_TARGET && GUN_MODE && (!status[29] | LG_T)) ? {8{LG_TARGET[1]}} : G),
-	.B((LG_TARGET && GUN_MODE && (!status[29] | LG_T)) ? {8{LG_TARGET[2]}} : B)
-);
+// FES: the native picture, registered on its pixel enable, in place of
+// video_mixer, with the light gun's target drawn over it as upstream gave
+// video_mixer. ce_pix is a one-clock pulse on CLK_VIDEO, so CE_PIXEL follows
+// it a clock later with the word it marks.
+wire       lg_draw = LG_TARGET && GUN_MODE && (!status[29] | LG_T);
+reg        vid_ce;
+reg  [7:0] vid_r, vid_g, vid_b;
+reg        vid_hs, vid_vs, vid_de;
+always @(posedge CLK_VIDEO) begin
+	vid_ce <= ce_pix;
+	if (ce_pix) begin
+		vid_r <= lg_draw ? {8{LG_TARGET[0]}} : R;
+		vid_g <= lg_draw ? {8{LG_TARGET[1]}} : G;
+		vid_b <= lg_draw ? {8{LG_TARGET[2]}} : B;
+		{vid_hs, vid_vs} <= {HSync, VSync};
+		vid_de <= ~(HBlank | VBlank);
+	end
+end
+assign CE_PIXEL = vid_ce;
+assign {VGA_R, VGA_G, VGA_B} = {vid_r, vid_g, vid_b};
+assign {VGA_HS, VGA_VS, VGA_DE} = {vid_hs, vid_vs, vid_de};
 
 ////////////////////////////  I/O PORTS  ////////////////////////////////
 
 assign {UART_RTS, UART_DTR} = 1;
 
-wire piano = status[43] & (uart_mode == 3);
+assign piano = status[43] & (uart_mode == 3);
 reg last_piano = 1'b0;
 always @(posedge clk_sys) last_piano <= piano;
 reg piano_tdata_i;
@@ -1019,7 +1029,6 @@ miraclepiano miracle(
 	.rdata_m(data_o)
 );
 
-wire [63:0] SNI_JOY;
 sni sni(
 	.clk(clk_sys),
 	.reset(reset || uart_mode != 6),
@@ -1050,11 +1059,7 @@ sni sni(
 );
 wire [1:0] JOY1_DO = piano ? {1'b1,piano_joypad_do} : JOY1_DO_t;
 
-wire       JOY_STRB;
 
-wire [1:0] JOY1_DO_t;
-wire       JOY1_CLK;
-wire       JOY1_P6;
 ioport port1
 (
 	.CLK(clk_sys),
@@ -1072,8 +1077,6 @@ ioport port1
 );
 
 wire [1:0] JOY2_DO;
-wire       JOY2_CLK;
-wire       JOY2_P6;
 ioport port2
 (
 	.CLK(clk_sys),
@@ -1095,9 +1098,7 @@ ioport port2
 );
 
 wire       LG_P6_out;
-wire [1:0] LG_DO;
-wire [2:0] LG_TARGET;
-wire       LG_T = ((GUN_MODE[0]&joy0[6]) | (GUN_MODE[1]&joy1[6])); // always from joysticks
+assign LG_T = ((GUN_MODE[0]&joy0[6]) | (GUN_MODE[1]&joy1[6])); // always from joysticks
 
 lightgun lightgun
 (
@@ -1141,7 +1142,7 @@ lightgun lightgun
 // 5  IN    P1D0        RX-
 // 6  IN    P2D0        TX+
 
-wire raw_serial = status[8];
+assign raw_serial = status[8];
 reg snac_p2 = 0;
 
 assign USER_OUT[2] = 1'b1;
@@ -1149,9 +1150,8 @@ assign USER_OUT[5] = 1'b1;
 assign USER_OUT[6] = 1'b1;
 
 // JOYX_DO[0] is P4, JOYX_DO[1] is P5
-wire [1:0] JOY1_DI;
-wire [1:0] JOY2_DI;
-wire JOY2_P6_DI;
+logic [4:0] user_out_lo; // FES: USER_OUT[0,1,3,4] from the always_comb below
+assign {USER_OUT[4], USER_OUT[3], USER_OUT[1], USER_OUT[0]} = {user_out_lo[4], user_out_lo[3], user_out_lo[1], user_out_lo[0]};
 
 always @(posedge clk_sys) begin
 	if (raw_serial) begin
@@ -1164,25 +1164,25 @@ end
 
 always_comb begin
 	if (raw_serial) begin
-		USER_OUT[0] = JOY_STRB;
-		USER_OUT[1] = joy_swap ? ~JOY2_CLK : ~JOY1_CLK;
-		USER_OUT[3] = joy_swap ? ~JOY1_CLK : ~JOY2_CLK;
+		user_out_lo[0] = JOY_STRB;
+		user_out_lo[1] = joy_swap ? ~JOY2_CLK : ~JOY1_CLK;
+		user_out_lo[3] = joy_swap ? ~JOY1_CLK : ~JOY2_CLK;
 		if (snac_p2) begin
-			USER_OUT[4] = joy_swap ? JOY1_P6 : JOY2_P6;
+			user_out_lo[4] = joy_swap ? JOY1_P6 : JOY2_P6;
 			JOY1_DI = joy_swap ? {1'b1, USER_IN[6]} : {1'b1, USER_IN[5]};
 			JOY2_DI = joy_swap ? {USER_IN[2], USER_IN[5]} : {USER_IN[2], USER_IN[6]};
 			JOY2_P6_DI = USER_IN[4];
 		end else begin
-			USER_OUT[4] = joy_swap ? JOY2_P6 : JOY1_P6;
+			user_out_lo[4] = joy_swap ? JOY2_P6 : JOY1_P6;
 			JOY1_DI = joy_swap ? JOY1_DO : {USER_IN[2], USER_IN[5]};
 			JOY2_DI = joy_swap ? {USER_IN[2], USER_IN[5]} : JOY2_DO;
 			JOY2_P6_DI = joy_swap ? USER_IN[4] : (LG_P6_out | !GUN_MODE);
 		end
 	end else begin
-		USER_OUT[0] = 1'b1;
-		USER_OUT[1] = 1'b1;
-		USER_OUT[3] = 1'b1;
-		USER_OUT[4] = 1'b1;
+		user_out_lo[0] = 1'b1;
+		user_out_lo[1] = 1'b1;
+		user_out_lo[3] = 1'b1;
+		user_out_lo[4] = 1'b1;
 		JOY1_DI = JOY1_DO;
 		JOY2_DI = JOY2_DO;
 		JOY2_P6_DI = (LG_P6_out | !GUN_MODE);
@@ -1192,7 +1192,6 @@ end
 /////////////////////////  STATE SAVE/LOAD  /////////////////////////////
 
 wire bk_save_write = ~BSRAM_CE_N & ~BSRAM_WE_N;
-reg bk_pending;
 
 always @(posedge clk_sys) begin
 	if (bk_ena && ~OSD_STATUS && bk_save_write)
@@ -1201,8 +1200,6 @@ always @(posedge clk_sys) begin
 		bk_pending <= 1'b0;
 end
 
-reg bk_ena = 0;
-reg old_downloading = 0;
 reg cart_ready = 0;
 reg ssbin_ready = 0;
 always @(posedge clk_sys) begin
@@ -1219,8 +1216,6 @@ end
 
 wire bk_load    = status[12];
 wire bk_save    = status[13] | (bk_pending & OSD_STATUS && status[23]);
-reg  bk_loading = 0;
-reg  bk_state   = 0;
 wire [31:0] sd_lba_end = rom_type[7:4] == 4'h2 && rom_type[3] ? {ram_mask[23:9],1'b1} : ram_mask[23:9];//For Sufami with B cart, it's double size
 always @(posedge clk_sys) begin
 	reg old_load = 0, old_save = 0, old_ack, old_clearing = 0;
@@ -1289,193 +1284,16 @@ end
 
 ///////////////////////////  MSU1  ///////////////////////////////////
 
-wire msu_enable;
+// FES: no MSU-1 and no savestates. Both stream from DDRAM (MSU-1 audio and
+// data, savestates at $3F80.0000), which fes.mister-shell does not offer yet,
+// so DDRAM is tied off and hps_ext (MSU-1's HPS commands), msu_audio,
+// msu_data_store, ddram and savestate_ui are not built. The savestate menu
+// entries, hotkeys and info strings are gone from CONF_STR.
+assign {DDRAM_CLK, DDRAM_BURSTCNT, DDRAM_ADDR, DDRAM_DIN, DDRAM_BE, DDRAM_RD, DDRAM_WE} = '0;
 
-// EXT bus is used to communicate with the HPS for MSU functionality
-wire [35:0] EXT_BUS;
-hps_ext hps_ext
-(
-	.reset(reset),
-	.clk_sys(clk_sys),
-	.EXT_BUS(EXT_BUS),
-
-	.msu_enable(msu_enable),
-
-	.msu_track_mounting(msu_track_mounting),
-	.msu_track_missing(msu_track_missing),
-	.msu_track_num(msu_track_num),
-	.msu_track_request(msu_track_request),
-
-	.msu_audio_size(msu_audio_size),
-	.msu_audio_ack(msu_audio_ack),
-	.msu_audio_req(msu_audio_req),
-	.msu_audio_seek(msu_audio_seek),
-	.msu_audio_sector(msu_audio_sector),
-	.msu_audio_download(msu_audio_download),
-
-	.msu_data_base(msu_data_base)
-);
-
-wire        msu_track_mounting;
-wire        msu_track_missing;
-wire [15:0] msu_track_num;
-wire        msu_track_request;
-wire [31:0] msu_audio_size;
-
-wire  [7:0] msu_volume;
-wire        msu_audio_repeat;
-wire        msu_audio_playing;
-wire        msu_audio_stop;
-wire        msu_audio_resume;
-
-wire        msu_audio_ack;
-wire        msu_audio_req;
-wire        msu_audio_seek;
-wire [21:0] msu_audio_sector;
-wire [21:0] msu_resume_sector;
-wire [31:0] msu_audio_loop_index;
-wire [31:0] msu_resume_loop_index;
-
-wire [15:0] msu_l;
-wire [15:0] msu_r;
-
-msu_audio msu_audio
-(
-	.reset(reset),
-
-	.clk(clk_sys),
-	.clk_rate(PAL ? 21281370 : 21477270),
-
-	.ctl_volume(msu_volume),
-	.ctl_stop(msu_audio_stop),
-	.ctl_play(msu_audio_playing),
-	.ctl_resume(msu_audio_resume),
-	.ctl_repeat(msu_audio_repeat),
-
-	.track_size(msu_audio_size),
-	.track_processing(msu_track_request),
-
-	.audio_download(msu_audio_download),
-	.audio_data(ioctl_dout),
-	.audio_data_wr(ioctl_wr),
-
-	.audio_ack(msu_audio_ack),
-	.audio_sector(msu_audio_sector),
-	.audio_req(msu_audio_req),
-	.audio_seek(msu_audio_seek),
-	.resume_sector(msu_resume_sector),
-	.audio_loop_index(msu_audio_loop_index),
-	.resume_loop_index(msu_resume_loop_index),
-
-	.audio_l(msu_l),
-	.audio_r(msu_r)
-);
-
-reg [15:0] audio_l, audio_r;
-
-always @(posedge clk_sys) begin
-	reg [16:0] mix_l, mix_r;
-
-	mix_l = $signed({main_audio_l[15], main_audio_l}) + $signed({msu_l[15], msu_l});
-	mix_r = $signed({main_audio_r[15], main_audio_r}) + $signed({msu_r[15], msu_r});
-
-	audio_l <= (^mix_l[16:15]) ? {mix_l[16], {15{mix_l[15]}}} : mix_l[15:0];
-	audio_r <= (^mix_r[16:15]) ? {mix_r[16], {15{mix_r[15]}}} : mix_r[15:0];
-end
-
-wire [31:0] msu_data_addr;
-wire  [7:0] msu_data;
-wire        msu_data_ack;
-wire        msu_data_seek;
-wire        msu_data_req;
-wire [31:0] msu_data_base;
-
-wire [31:3] msu_ram_addr;
-wire        msu_ram_req;
-wire        msu_ram_ack;
-wire [63:0] msu_ram_dout;
-
-assign DDRAM_CLK = clk_mem;
-
-msu_data_store msu_data_store
-(
-	.clk_sys(clk_sys),
-
-	.base_addr(msu_data_base),
-
-	.rd_next(msu_data_req),
-	.rd_seek(msu_data_seek),
-	.rd_seek_done(msu_data_ack),
-	.rd_addr(msu_data_addr),
-
-	.ram_addr(msu_ram_addr),
-	.ram_req(msu_ram_req),
-	.ram_ack(msu_ram_ack),
-	.ram_din(msu_ram_dout),
-
-	.rd_dout(msu_data)
-);
-
-ddram ddram
-(
-	.DDRAM_CLK(DDRAM_CLK),
-
-	.DDRAM_BUSY(DDRAM_BUSY),
-	.DDRAM_BURSTCNT(DDRAM_BURSTCNT),
-	.DDRAM_ADDR(DDRAM_ADDR),
-	.DDRAM_DOUT(DDRAM_DOUT),
-	.DDRAM_DOUT_READY(DDRAM_DOUT_READY),
-	.DDRAM_RD(DDRAM_RD),
-	.DDRAM_DIN(DDRAM_DIN),
-	.DDRAM_BE(DDRAM_BE),
-	.DDRAM_WE(DDRAM_WE),
-
-	.cache_rst(~RESET_N),
-
-	.rdaddr({11'b0011_1111_10, ss_ddr_addr[21:3]}), // Save states at $3F80.0000
-	.dout(ss_ddr_dout),
-	.rom_din(ss_ddr_din),
-	.rom_be(ss_ddr_be),
-	.rom_we(ss_ddr_we),
-	.rom_req(ss_ddr_req),
-	.rom_ack(ss_ddr_ack),
-
-	.rdaddr2(msu_ram_addr), // MSU is at $2060.0000-3F7F.FFFF
-	.dout2(msu_ram_dout),
-	.rd_req2(msu_ram_req),
-	.rd_ack2(msu_ram_ack)
-);
-
-
-// saving with keyboard/OSD/gamepad
-wire [1:0] ss_slot;
-wire [7:0] ss_info;
-wire ss_save, ss_load, ss_info_req;
-wire ss_status;
-wire ss_allow = ss_avail & cart_ready & ssbin_ready;
-wire ss_joy_start = joy0[11] | status[53];
-
-savestate_ui #(.INFO_TIMEOUT_BITS(25)) savestate_ui
-(
-	.clk            (clk_sys       ),
-	.ps2_key        (ps2_key[10:0] ),
-	.allow_ss       (ss_allow      ),
-	.joySS          (joy0[12]      ),
-	.joyRight       (joy0[0]       ),
-	.joyLeft        (joy0[1]       ),
-	.joyDown        (joy0[2]       ),
-	.joyUp          (joy0[3]       ),
-	.joyStart       (ss_joy_start  ),
-	.joyRewind      (0             ),
-	.rewindEnable   (0             ),
-	.status_slot    (status[52:51] ),
-	.OSD_saveload   (status[48:47] ),
-	.ss_save        (ss_save       ),
-	.ss_load        (ss_load       ),
-	.ss_info_req    (ss_info_req   ),
-	.ss_info        (ss_info       ),
-	.statusUpdate   (ss_status     ),
-	.selected_slot  (ss_slot       )
-);
+assign ss_slot = 2'd0;
+assign ss_info = 8'd0;
+assign ss_info_req = 1'b0;
+assign ss_status = 1'b0;
 
 endmodule
