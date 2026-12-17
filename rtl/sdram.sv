@@ -92,9 +92,10 @@ module sdram
 	reg [2:0] init_state = '0;
 	reg [1:0] mode;
 	reg       init_done = 0;
+	// FES: at module scope, where Quartus Pro keeps its initial value (Warning 16754).
+	reg [4:0] reset = 5'h1f;
+	reg init_old = 0;
 	always @(posedge clk) begin
-		reg [4:0] reset = 5'h1f;
-		reg init_old = 0;
 		
 		if(mode != MODE_NORMAL || init_state != STATE_IDLE || reset) begin
 			init_state <= init_state + 1'd1;

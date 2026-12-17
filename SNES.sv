@@ -180,9 +180,10 @@ pll_cfg pll_cfg
 	.reconfig_from_pll(reconfig_from_pll)
 );
 
+// FES: at module scope, where Quartus Pro keeps its initial value (Warning 16754).
+reg pald = 0, pald2 = 0;
+reg [2:0] state = 0;
 always @(posedge CLK_50M) begin
-	reg pald = 0, pald2 = 0;
-	reg [2:0] state = 0;
 
 	pald  <= PAL;
 	pald2 <= pald;
@@ -409,9 +410,10 @@ end
 reg  [7:0] rom_type;
 reg [23:0] rom_mask, ram_mask;
 reg  [3:0] ram_size;
+// FES: at module scope, where Quartus Pro keeps its initial value (Warning 16754).
+reg       rom_region = 0;
 always @(posedge clk_sys) begin
 	reg [3:0] rom_size;
-	reg       rom_region = 0;
 
 	if (cart_download) begin
 		if(ioctl_wr) begin
@@ -462,10 +464,11 @@ always @(posedge clk_sys) begin
 	end
 end
 
+// FES: at module scope, where Quartus Pro keeps its initial value (Warning 16754).
+integer timeout = 0;
+reg     has_bootrom = 0;
+reg     last_rst = 0;
 always @(posedge clk_sys) begin
-	integer timeout = 0;
-	reg     has_bootrom = 0;
-	reg     last_rst = 0;
 	reg     old_status0;
 
 	if (RESET) last_rst <= 0;
@@ -1217,8 +1220,9 @@ end
 wire bk_load    = status[12];
 wire bk_save    = status[13] | (bk_pending & OSD_STATUS && status[23]);
 wire [31:0] sd_lba_end = rom_type[7:4] == 4'h2 && rom_type[3] ? {ram_mask[23:9],1'b1} : ram_mask[23:9];//For Sufami with B cart, it's double size
+// FES: at module scope, where Quartus Pro keeps its initial value (Warning 16754).
+reg old_load = 0, old_save = 0, old_ack, old_clearing = 0;
 always @(posedge clk_sys) begin
-	reg old_load = 0, old_save = 0, old_ack, old_clearing = 0;
 
 	old_load <= bk_load & bk_ena;
 	old_save <= bk_save & bk_ena;
@@ -1264,8 +1268,9 @@ reg       DBG_CPU_EN = 1;
 wire       pressed = ps2_key[9];
 wire [8:0] code    = ps2_key[8:0];
 
+// FES: at module scope, where Quartus Pro keeps its initial value (Warning 16754).
+reg old_state = 0;
 always @(posedge clk_sys) begin
-	reg old_state = 0;
 
 	old_state <= ps2_key[10];
 
