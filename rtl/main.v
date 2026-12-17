@@ -143,6 +143,31 @@ module main (
 	output     [15:0] AUDIO_R
 );
 
+// FES: the savestate nets, declared before their first use: Quartus Pro keeps
+// an implicit 1-bit net and ignores a later declaration (Warning 16746).
+wire        SS_BUSY;
+wire  [7:0] SS_DO;
+wire [23:0] SS_ROM_ADDR;
+
+wire [19:0] SS_EXT_ADDR;
+wire  [7:0] SS_SPC_DI;
+wire  [7:0] SS_PPU_DI;
+wire  [7:0] SS_DSPN_DI;
+wire  [7:0] SS_GSU_DI;
+wire        SS_DO_OVR;
+wire        SS_ROM_OVR;
+wire        SS_ARAM_SEL, SS_DSP_REGS_SEL, SS_SMP_SEL;
+wire        SS_BSRAM_SEL;
+wire        SS_DSPN_REGS_SEL, SS_DSPN_RAM_SEL;
+wire        SS_GSU_SEL;
+
+wire  [7:0] SS_CX4_DO_REG;
+wire  [7:0] SS_CX4_DO_CACHE;
+wire  [7:0] SS_CX4_DI;
+wire        SS_CX4_SEL;
+wire        SS_CX4_CACHE_SEL;
+wire        SS_CX4_IDLE;
+
 parameter USE_DLH = 1'b1;
 parameter USE_CX4 = 1'b1;
 parameter USE_SDD1 = 1'b1;
@@ -905,28 +930,6 @@ end else
 assign MAP_ACTIVE[6] = 0;
 endgenerate
 
-wire        SS_BUSY;
-wire  [7:0] SS_DO;
-wire [23:0] SS_ROM_ADDR;
-
-wire [19:0] SS_EXT_ADDR;
-wire  [7:0] SS_SPC_DI;
-wire  [7:0] SS_PPU_DI;
-wire  [7:0] SS_DSPN_DI;
-wire  [7:0] SS_GSU_DI;
-wire        SS_DO_OVR;
-wire        SS_ROM_OVR;
-wire        SS_ARAM_SEL, SS_DSP_REGS_SEL, SS_SMP_SEL;
-wire        SS_BSRAM_SEL;
-wire        SS_DSPN_REGS_SEL, SS_DSPN_RAM_SEL;
-wire        SS_GSU_SEL;
-
-wire  [7:0] SS_CX4_DO_REG;
-wire  [7:0] SS_CX4_DO_CACHE;
-wire  [7:0] SS_CX4_DI;
-wire        SS_CX4_SEL;
-wire        SS_CX4_CACHE_SEL;
-wire        SS_CX4_IDLE;
 assign SS_CX4_DI = SS_CX4_CACHE_SEL ? SS_CX4_DO_CACHE : SS_CX4_DO_REG;
 // Hold the snapshot until the CX4 is idle (only when a CX4 cart is active).
 wire        CX4_SS_OK = ~MAP_ACTIVE[0] | SS_CX4_IDLE;
