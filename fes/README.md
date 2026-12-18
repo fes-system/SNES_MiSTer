@@ -1,0 +1,69 @@
+# FES port
+
+This fork builds SNES for the FES DE25 against the FES MiSTer shell
+(fes-system/fes ADR 0011). Upstream: https://github.com/MiSTer-devel/SNES_MiSTer. The `master` branch mirrors
+upstream; port work is on `fes`. Port files live under `fes/`; every edit to
+an upstream file is marked `FES:` with its reason.
+
+## Changes from upstream
+
+- No savestates and no MSU-1 yet: upstream keeps both in DDRAM (savestates at
+  $3F80.0000, MSU-1 audio and data streamed through it), which the FES MiSTer
+  shell does not offer yet. `DDRAM_*` are tied off; `ddram`, `hps_ext` (MSU-1's
+  HPS commands), `msu_audio`, `msu_data_store` and `savestate_ui` are not
+  built, and the savestate menu entries, hotkeys, SaveState button and info
+  strings are gone. The MSU-1 registers inside `main` stay, disabled.
+- Video: FES scales and places the picture itself, so the core gives the
+  shell its native picture (registered on its pixel enable, with the light
+  gun's target drawn over it as before) and its aspect ratio, with no
+  `video_mixer` or `video_freak`. Without the scandoubler a frame is 512
+  pixels wide unless Force 256px is on, as upstream's HDMI path. The menu loses
+  the options that only drove those helpers: scandoubler effects, vertical crop
+  and offset, scale, and the ARC aspect ratios.
+- PLL: `fes/pll_reconfig_profiles.json` gives the shell the NTSC and PAL
+  clock sets for `pll_cfg`'s two K values. The shell retunes its HVIO IOPLL
+  between them.
+- Altera MegaWizard files: `rtl/chip/CX4/cx4cache.vhd` (altdpram),
+  `rtl/chip/SA1/SA1MULT.vhd` (lpm_mult) and `rtl/chip/SPC7110/SPC7110_FIFO.vhd`
+  (scfifo) were generated files under Altera's licence, and altdpram is not
+  offered on Agilex 5. Each is rewritten in plain VHDL with the same ports
+  and behaviour (GPL-3.0-or-later), as is `rtl/mlab.vhd`, upstream's altdpram
+  wrapper.
+- Block RAM on Agilex 5: `rtl/bram.vhd`'s true dual port runs both ports on
+  one clock, because Agilex 5 has no two-clock true dual port. `dpram_dif`
+  already clocked both alike. `dpram_difclk`'s port b now also runs on its
+  port a clock (`not CLK` in the CX4 data RAM). The GSU code cache no longer
+  uses it: on one clock the GSU's read met the cache fill's write on the same
+  edge and Star Fox showed only black, and Agilex 5 has no old-data mode for a
+  true dual port's other port. `rtl/chip/GSU/GSU.vhd` now keeps the cache as
+  two inferred RAMs that both take the fill's writes on `CLK`, the GSU reading
+  its copy on the falling edge and the SNES bus its copy on `CLK`, as
+  upstream's two clocks did. The true dual port's read during write is
+  `NEW_DATA_WITH_NBE_READ`, the same as upstream's `NO_NBE` without byte masks.
+  `spram` reads `OLD_DATA` during a write, as Agilex 5's single port has no
+  new-data mode: only the write's own clock sees the old word.
+- Cartridge RAM is 128 KiB, not upstream's 256 KiB: with the DSP's ROMs and
+  the shell's frame store, 256 KiB needs 362 of the DE25's 358 M20K blocks. A
+  cartridge whose header names 256 KiB wraps at 128 KiB.
+- SDRAM: upstream's controller at CAS latency 2 and 86 MHz, its read timing
+  unchanged. A CAS 3 version that took each word a clock later lost SA-1 and
+  DSP games, which need the word two `clk_sys` after the request. fes reviews
+  the read timing in `config/port-sdram/mister.snes.toml`. `rtl/sdram.sv`
+  drives `SDRAM_DQ` from a registered word and enable (Quartus Pro drives no
+  inout procedurally), and starts after the PLL locks, through a two-register
+  synchroniser.
+- Quartus Pro (the DE25's toolchain) is stricter than Quartus Standard: a net
+  or variable is declared before its first use (the block at the top of
+  `SNES.sv`), only variables are assigned procedurally (`USER_OUT`'s and the
+  joypad inputs' always_comb), VHDL packages are analysed before the files that
+  use them (`rtl/chip/chip.qip`), a direct entity instantiation names `entity`
+  and comes after its entity, and `rtl/main.v` compiles as SystemVerilog.
+  Quartus Pro also drops an initial value silently in two cases: an implicit
+  net declared later (Warning 16746: `main.v`'s savestate nets now come first)
+  and a register declared inside an always block (Warning 16754: those
+  registers in `SNES.sv` and `rtl/sdram.sv` are now at module scope; it left
+  the SDRAM uninitialised). It also does not pass a Verilog `1'b1` into a VHDL
+  `std_logic` generic as `'1'`, so `main.v` no longer overrides
+  `DSP_LHRomMap`'s `USE_DSPn` (it left the DSP out of the build).
+- `SNES.sdc` keeps only the derives. SNES's own constraints are reviewed in
+  fes as `config/port-sdc/mister.snes.sdc` and `config/port-sdram/mister.snes.toml`.
