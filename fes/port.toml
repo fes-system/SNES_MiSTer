@@ -1,0 +1,26 @@
+# FES port metadata (ADR 0011). Read by the FES farm at the commit pinned in
+# fes-system/fes config/ports.toml. Fill every "todo", then rerun the licence scan.
+version = 1
+core_id = "mister.snes"
+project = "SNES"
+system = "snes"            # FES system id, shared with native cores of the same machine
+family_id = "snes"
+label = "Super Nintendo Entertainment System"
+description = "Super NES and Super Famicom, with SA-1, Super FX, DSP-n, CX4, S-DD1, SPC7110, BS-X and Sufami Turbo (MiSTer port)."
+core_class = "console"     # computer | console | handheld | arcade | utility
+standing = "experimental"
+upstream_repo = "https://github.com/MiSTer-devel/SNES_MiSTer"
+mirror_branch = "master"
+credits = ["srg320 (the original SNES core)", "Sorgelig and the MiSTer-devel contributors"]               # upstream authors, one short line each
+interfaces = [{ id = "fes.mister-shell", major = 1, minor = 2 }]  # SDRAM (1.1), UART_TXD (1.2)
+
+[media_profile]
+extensions = [".sfc", ".smc", ".bin", ".bs"]
+requires_media = true
+supports_saves = true
+
+[presentation]
+family_label = "Super Nintendo Entertainment System"
+
+[licence]
+default = "GPL-3.0-or-later"  # applies only to files without a header

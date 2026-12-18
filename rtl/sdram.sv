@@ -1,11 +1,11 @@
 module sdram
 (
-	inout  reg [15:0] SDRAM_DQ,   // 16 bit bidirectional data bus
+	inout      [15:0] SDRAM_DQ,   // 16 bit bidirectional data bus (FES: a net driven from dq_out; Quartus Pro drives no inout procedurally)
 	output reg [12:0] SDRAM_A,    // 13 bit multiplexed address bus
 	output reg        SDRAM_DQML, // byte mask
 	output reg        SDRAM_DQMH, // byte mask
 	output reg  [1:0] SDRAM_BA,   // two banks
-	output            SDRAM_nCS,  // a single chip select
+	output reg        SDRAM_nCS,  // a single chip select (FES: reg, Quartus Pro assigns only variables procedurally)
 	output reg        SDRAM_nWE,  // write enable
 	output reg        SDRAM_nRAS, // row address select
 	output reg        SDRAM_nCAS, // columns address select
@@ -57,6 +57,11 @@ module sdram
 `endif
 );
 
+	// FES: the registered write word and its enable, as upstream's SDRAM_DQ <= 'Z / d.
+	reg [15:0] dq_out;
+	reg        dq_oe = 0;
+	assign SDRAM_DQ = dq_oe ? dq_out : 16'hZZZZ;
+
 	localparam RASCAS_DELAY   = 3'd1; // tRCD=20ns -> 2 cycles@85MHz
 	localparam BURST          = 3'd0; // 0=1, 1=2, 2=4, 3=8, 7=full page
 	localparam ACCESS_TYPE    = 1'd0; // 0=sequential, 1=interleaved
@@ -77,21 +82,28 @@ module sdram
 	localparam MODE_LDM    = 2'b10;
 	localparam MODE_PRE    = 2'b11;
 
+	// FES: init is the PLL's lock, asynchronous to clk: two registers take it
+	// into clk before the edge detect uses it (fes config/port-sdc/mister.snes.sdc
+	// cuts the path into the first).
+	reg [1:0] init_sync = 2'b11;
+	always @(posedge clk) init_sync <= {init_sync[0], init};
+
 	// initialization 
 	reg [2:0] init_state = '0;
 	reg [1:0] mode;
 	reg       init_done = 0;
+	// FES: at module scope, where Quartus Pro keeps its initial value (Warning 16754).
+	reg [4:0] reset = 5'h1f;
+	reg init_old = 0;
 	always @(posedge clk) begin
-		reg [4:0] reset = 5'h1f;
-		reg init_old = 0;
 		
 		if(mode != MODE_NORMAL || init_state != STATE_IDLE || reset) begin
 			init_state <= init_state + 1'd1;
 			if (init_state == STATE_LAST) init_state <= STATE_IDLE;
 		end
 
-		init_old <= init;
-		if (init_old & ~init) begin
+		init_old <= init_sync[1]; // FES
+		if (init_old & ~init_sync[1]) begin
 			reset <= 5'h1f; 
 			init_done <= 0;
 		end
@@ -471,9 +483,9 @@ module sdram
 										   default: {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE, SDRAM_nCS} <= {CMD_NOP,1'b0};
 		endcase
 		
-		SDRAM_DQ <= 'Z;
+		dq_oe <= 0; // FES
 		casex({init_done,ctrl_rfs,we,mode,ctrl_cmd})
-			{3'b101, MODE_NORMAL, CTRL_CAS}: begin SDRAM_DQ <= d; end
+			{3'b101, MODE_NORMAL, CTRL_CAS}: begin dq_out <= d; dq_oe <= 1; end // FES
 										   default: ;
 		endcase
 

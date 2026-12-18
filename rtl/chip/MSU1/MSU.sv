@@ -16,7 +16,7 @@ module MSU
 	output            MSU_SEL,
 
 	output reg [15:0] track_num,
-	output            track_request,
+	output reg        track_request, // FES: reg, Quartus Pro assigns only variables procedurally
 	input             track_mounting,
 
 	// Audio player control

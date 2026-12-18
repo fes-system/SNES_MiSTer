@@ -1,0 +1,444 @@
+{
+  "expression": "GPL-2.0-or-later AND GPL-3.0-or-later",
+  "files": [
+    {
+      "basis": "header",
+      "copyright": [
+        "Copyright (C) 2017-2019 Srg320",
+        "Copyright (C) 2018-2019 Sorgelig"
+      ],
+      "license": "GPL-2.0-or-later",
+      "path": "SNES.sv"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/65C816/ALU.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/65C816/AddSubBCD.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/65C816/AddrGen.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/65C816/BCDAdder.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/65C816/MCode.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/65C816/P65816_pkg.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/65C816/P65C816.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/CEGen.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/CPU.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/DSP.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/DSP_PKG.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/PPU.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/PPU_PKG.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/SMP.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/SNES.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/SPC700/ALU.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/SPC700/AddSub.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/SPC700/AddrGen.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/SPC700/BCDAdj.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/SPC700/MCode.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/SPC700/MulDiv.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/SPC700/SPC700.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/SPC700/SPC700_pkg.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/SWRAM.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/bram.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/cheatcodes.sv"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/BSX/BSXMap.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/BSX/BSX_BS.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/BSX/BSX_DP.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/BSX/BSX_MCC.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/CX4/CX4.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/CX4/CX4Map.vhd"
+    },
+    {
+      "basis": "header",
+      "copyright": [
+        "Copyright (C) 2026 the FES contributors"
+      ],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/CX4/cx4cache.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/DSP/DSP_LHRomMap.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/DSP/DSPn.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/DSP/OBC1.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/GSU/GSU.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/GSU/GSUMap.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/GSU/GSU_PKG.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/MSU1/MSU.sv"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/RTC4513.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/SA1/SA1.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/SA1/SA1DIV.vhd"
+    },
+    {
+      "basis": "header",
+      "copyright": [
+        "Copyright (C) 2026 the FES contributors"
+      ],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/SA1/SA1MULT.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/SA1/SA1Map.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/SDD1/Decoder.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/SDD1/InputMgr.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/SDD1/SDD1.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/SDD1/SDD1Map.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/SPC7110/SPC7110.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/SPC7110/SPC7110Map.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/SPC7110/SPC7110_DEC.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/SPC7110/SPC7110_DEC_PKG.vhd"
+    },
+    {
+      "basis": "header",
+      "copyright": [
+        "Copyright (C) 2026 the FES contributors"
+      ],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/SPC7110/SPC7110_FIFO.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/SPC7110/SPC7110_MULDIV.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/SRTC.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/Sufami/SufamiMap.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/ioport.sv"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/lightgun.sv"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/main.v"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/miracle.sv"
+    },
+    {
+      "basis": "header",
+      "copyright": [
+        "Copyright (C) 2026 the FES contributors"
+      ],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/mlab.vhd"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/savestates.sv"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/savestates_map.sv"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/savestates_regs.sv"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/savestates_sa1.sv"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/sdram.sv"
+    },
+    {
+      "basis": "repository: LICENSE",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/sni.sv"
+    },
+    {
+      "basis": "header",
+      "copyright": [
+        "Copyright 2006, 2007 Dennis van Weeren"
+      ],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/uart.sv"
+    }
+  ],
+  "format": 1,
+  "problems": [],
+  "project": "SNES",
+  "root_licence_files": [
+    "LICENSE"
+  ]
+}
