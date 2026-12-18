@@ -421,6 +421,10 @@ BEGIN
 		power_up_uninitialized => "FALSE",
 		read_during_write_mode_port_a => "NEW_DATA_WITH_NBE_READ",  -- FES: Agilex 5 has no NO_NBE_READ (no byte masks here, so the same)
 		read_during_write_mode_port_b => "NEW_DATA_WITH_NBE_READ",  -- FES
+		-- FES: upstream reads port a (clock0, not CLK in GSU and CX4) half a clock
+		-- before port b (CLK) writes; on one clock the write lands on the same edge,
+		-- so port a keeps reading the old word.
+		read_during_write_mode_mixed_ports => "OLD_DATA",
 		init_file => mem_init_file, 
 		widthad_a => addr_width_a,
 		widthad_b => addr_width_b,
