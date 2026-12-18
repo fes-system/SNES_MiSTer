@@ -173,7 +173,6 @@ parameter USE_CX4 = 1'b1;
 parameter USE_SDD1 = 1'b1;
 parameter USE_GSU = 1'b1;
 parameter USE_SA1 = 1'b1;
-parameter USE_DSPn = 1'b1;
 parameter USE_SPC7110 = 1'b1;
 parameter USE_BSX = 1'b1;
 parameter USE_SUFAMI = 1'b1;
@@ -381,7 +380,10 @@ wire        DLH_BSRAM_WE_N;
 generate
 if (USE_DLH == 1'b1) begin
 
-DSP_LHRomMap #(.USE_DSPn(USE_DSPn)) DSP_LHRomMap
+// FES: no USE_DSPn override. Quartus Pro does not carry a Verilog 1'b1 into
+// the VHDL std_logic generic as '1', so DSPn_BLOCK stayed out of the build
+// (Warning 21570: DSP_DO never assigned); the generic's own default is '1'.
+DSP_LHRomMap DSP_LHRomMap
 (
 	.mclk(MCLK),
 	.rst_n(RESET_N),
