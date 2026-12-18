@@ -892,7 +892,10 @@ dpram_dif #(16,8,15,16) aram
 	.wren_b(spc_download ? ioctl_wr : mem_fill_we)
 );
 
-localparam  BSRAM_BITS = 18; // 256Kbyte
+// FES: 128 KiB, the largest cartridge RAM a retail header names (ram size 7).
+// Upstream's 256 KiB (size 8) takes about 100 M20K blocks; with the shell's
+// frame store and the DSP's ROMs the DE25 build then needs 362 of 358.
+localparam  BSRAM_BITS = 17; // 128Kbyte
 wire [19:0] BSRAM_SNI_ADDR;
 wire        BSRAM_SNI_RD, BSRAM_SNI_WR;
 wire [7:0]  BSRAM_SNI_D;
