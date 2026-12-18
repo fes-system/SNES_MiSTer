@@ -179,12 +179,12 @@ architecture rtl of GSU is
 	signal VAL_CACHE			: std_logic;
 	signal BRAM_CACHE_ADDR_A: std_logic_vector(8 downto 0);
 	signal BRAM_CACHE_ADDR_B: std_logic_vector(8 downto 0);
-	signal BRAM_CACHE_DI_A	: std_logic_vector(7 downto 0);
 	signal BRAM_CACHE_DI_B	: std_logic_vector(7 downto 0);
 	signal BRAM_CACHE_Q_A	: std_logic_vector(7 downto 0);
 	signal BRAM_CACHE_Q_B	: std_logic_vector(7 downto 0);
-	signal BRAM_CACHE_WE_A	: std_logic;
 	signal BRAM_CACHE_WE_B	: std_logic;
+	type cache_mem_t is array (0 to 511) of std_logic_vector(7 downto 0);  -- FES
+	signal CACHE_MEM_A, CACHE_MEM_B : cache_mem_t;  -- FES
 	
 	--CPU Pixel Cache
 	signal PIX_CACHE 			: PixCaches_t;
@@ -605,23 +605,40 @@ begin
 		end if;
 	end process; 
 	
-	CACHE : entity work.dpram_difclk generic map(9, 8, 9, 8)
-	port map(
-		clock0		=> not CLK,
-		address_a	=> BRAM_CACHE_ADDR_A,
-		data_a		=> BRAM_CACHE_DI_A,
-		wren_a		=> BRAM_CACHE_WE_A,
-		q_a			=> BRAM_CACHE_Q_A,
-		
-		clock1		=> CLK,
-		address_b	=> BRAM_CACHE_ADDR_B,
-		data_b		=> BRAM_CACHE_DI_B,
-		wren_b		=> BRAM_CACHE_WE_B,
-		q_b			=> BRAM_CACHE_Q_B
-	);
+	-- FES: the code cache as upstream's two clocks give it, in two inferred RAMs
+	-- that both take port b's writes on CLK. The GSU reads its copy on the
+	-- falling edge, half a clock before the next write, and the SNES bus reads
+	-- its copy on CLK, reading back a word written on the same edge. Agilex 5
+	-- has no two-clock true dual port, and on one clock the GSU's read meets the
+	-- write on the same edge.
+	process(CLK)
+	begin
+		if rising_edge(CLK) then
+			if BRAM_CACHE_WE_B = '1' then
+				CACHE_MEM_A(to_integer(unsigned(BRAM_CACHE_ADDR_B))) <= BRAM_CACHE_DI_B;
+			end if;
+		end if;
+	end process;
+
+	process(CLK)
+	begin
+		if falling_edge(CLK) then
+			BRAM_CACHE_Q_A <= CACHE_MEM_A(to_integer(unsigned(BRAM_CACHE_ADDR_A)));
+		end if;
+	end process;
+
+	process(CLK)
+	begin
+		if rising_edge(CLK) then
+			if BRAM_CACHE_WE_B = '1' then
+				CACHE_MEM_B(to_integer(unsigned(BRAM_CACHE_ADDR_B))) <= BRAM_CACHE_DI_B;
+				BRAM_CACHE_Q_B <= BRAM_CACHE_DI_B;
+			else
+				BRAM_CACHE_Q_B <= CACHE_MEM_B(to_integer(unsigned(BRAM_CACHE_ADDR_B)));
+			end if;
+		end if;
+	end process;
 	BRAM_CACHE_ADDR_A <= std_logic_vector(CACHE_POS(8 downto 0));
-	BRAM_CACHE_DI_A <= x"00";
-	BRAM_CACHE_WE_A <= '0';
 	
 	BRAM_CACHE_ADDR_B <= std_logic_vector(CACHE_DST_ADDR) when FLAG_GO = '1' and SS_MEM_BUSY = '0' else SNES_CACHE_ADDR;
 	BRAM_CACHE_DI_B <= DI when SS_MEM_BUSY = '1' else
