@@ -65,7 +65,14 @@ module sdram
 	localparam RASCAS_DELAY   = 3'd1; // tRCD=20ns -> 2 cycles@85MHz
 	localparam BURST          = 3'd0; // 0=1, 1=2, 2=4, 3=8, 7=full page
 	localparam ACCESS_TYPE    = 1'd0; // 0=sequential, 1=interleaved
-	localparam CAS_LATENCY    = 3'd2; // 2/3 allowed
+	// FES: CAS latency 3. The DE25's SDRAM (likely -6 grade) has no read window
+	// at 86 MHz with CAS 2; CAS 3 (tAC 5.5 ns) leaves one. Each read word is
+	// captured a clock later than upstream's (state[4], not state[3]), which
+	// the ROM channel's word still makes before the core takes it, two of its
+	// clocks after the request. Only one bus master (CPU or DMA) writes, so a
+	// write never follows a read on the other channel a core clock later,
+	// where the later read word would meet the write on DQ.
+	localparam CAS_LATENCY    = 3'd3; // 2/3 allowed
 	localparam OP_MODE        = 2'd0; // only 0 (standard operation) allowed
 	localparam NO_WRITE_BURST = 1'd1; // 0=write burst enabled, 1=only single access write
 
@@ -137,7 +144,7 @@ module sdram
 		bit        RFS;	//refresh	
 		bit        SNI; // is SNI request
 	} state_t;
-	state_t state[5];
+	state_t state[6]; // FES: one stage more for CAS 3
 	reg [ 3: 0] st_num;
 	
 	reg [23: 0] addr[2];
@@ -412,6 +419,7 @@ module sdram
 		state[2] <= state[1];
 		state[3] <= state[2];
 		state[4] <= state[3];
+		state[5] <= state[4]; // FES
 	end
 	
 	wire [ 1:0] ctrl_cmd   = state[0].CMD;
@@ -423,14 +431,14 @@ module sdram
 	wire [ 1:0] ctrl_bank  = state[0].BANK;
 	wire        ctrl_rfs   = state[0].RFS;
 	
-	wire       data_read = state[3].RD;
-	wire [1:0] data_bank  = state[3].BANK;
-	wire       data_rfs  = state[3].RFS;
-	wire       data_sni  = state[3].SNI;
-	wire       out_read  = state[4].RD;
-//	wire       out_addr0  = state[4].ADDR[0];
-	wire [1:0] out_bank  = state[4].BANK;
-	wire       out_sni   = state[4].SNI;
+	// FES: CAS 3 reads one stage later than upstream's CAS 2 (state[3]/[4]).
+	wire       data_read = state[4].RD;
+	wire [1:0] data_bank  = state[4].BANK;
+	wire       data_rfs  = state[4].RFS;
+	wire       data_sni  = state[4].SNI;
+	wire       out_read  = state[5].RD;
+	wire [1:0] out_bank  = state[5].BANK;
+	wire       out_sni   = state[5].SNI;
 	
 	reg [15:0] rbuf;
 	reg [15:0] dout_buf[2], sni_dout_buf;
