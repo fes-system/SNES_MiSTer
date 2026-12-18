@@ -31,22 +31,39 @@ an upstream file is marked `FES:` with its reason.
   wrapper.
 - Block RAM on Agilex 5: `rtl/bram.vhd`'s true dual port runs both ports on
   one clock, because Agilex 5 has no two-clock true dual port. `dpram_dif`
-  already clocked both alike. `dpram_difclk`'s two users (the GSU cache and
-  the CX4 data RAM) give port a `not CLK` and port b `CLK`; port b now also
-  runs on `not CLK`. Its inputs are `CLK` registers, stable across the falling
-  edge, and its `q` only drives the SNES data bus, which the CPU samples many
-  clocks later. The true dual port's read during write is
+  already clocked both alike. `dpram_difclk`'s port b now also runs on its
+  port a clock (`not CLK` in the CX4 data RAM). The GSU code cache no longer
+  uses it: on one clock the GSU's read met the cache fill's write on the same
+  edge and Star Fox showed only black, and Agilex 5 has no old-data mode for a
+  true dual port's other port. `rtl/chip/GSU/GSU.vhd` now keeps the cache as
+  two inferred RAMs that both take the fill's writes on `CLK`, the GSU reading
+  its copy on the falling edge and the SNES bus its copy on `CLK`, as
+  upstream's two clocks did. The true dual port's read during write is
   `NEW_DATA_WITH_NBE_READ`, the same as upstream's `NO_NBE` without byte masks.
   `spram` reads `OLD_DATA` during a write, as Agilex 5's single port has no
   new-data mode: only the write's own clock sees the old word.
-- SDRAM: `rtl/sdram.sv` drives `SDRAM_DQ` from a registered word and enable
-  (Quartus Pro drives no inout procedurally), and starts after the PLL locks,
-  through a two-register synchroniser.
+- Cartridge RAM is 128 KiB, not upstream's 256 KiB: with the DSP's ROMs and
+  the shell's frame store, 256 KiB needs 362 of the DE25's 358 M20K blocks. A
+  cartridge whose header names 256 KiB wraps at 128 KiB.
+- SDRAM: upstream's controller at CAS latency 2 and 86 MHz, its read timing
+  unchanged. A CAS 3 version that took each word a clock later lost SA-1 and
+  DSP games, which need the word two `clk_sys` after the request. fes reviews
+  the read timing in `config/port-sdram/mister.snes.toml`. `rtl/sdram.sv`
+  drives `SDRAM_DQ` from a registered word and enable (Quartus Pro drives no
+  inout procedurally), and starts after the PLL locks, through a two-register
+  synchroniser.
 - Quartus Pro (the DE25's toolchain) is stricter than Quartus Standard: a net
   or variable is declared before its first use (the block at the top of
   `SNES.sv`), only variables are assigned procedurally (`USER_OUT`'s and the
   joypad inputs' always_comb), VHDL packages are analysed before the files that
   use them (`rtl/chip/chip.qip`), a direct entity instantiation names `entity`
   and comes after its entity, and `rtl/main.v` compiles as SystemVerilog.
+  Quartus Pro also drops an initial value silently in two cases: an implicit
+  net declared later (Warning 16746: `main.v`'s savestate nets now come first)
+  and a register declared inside an always block (Warning 16754: those
+  registers in `SNES.sv` and `rtl/sdram.sv` are now at module scope; it left
+  the SDRAM uninitialised). It also does not pass a Verilog `1'b1` into a VHDL
+  `std_logic` generic as `'1'`, so `main.v` no longer overrides
+  `DSP_LHRomMap`'s `USE_DSPn` (it left the DSP out of the build).
 - `SNES.sdc` keeps only the derives. SNES's own constraints are reviewed in
-  fes as `config/port-sdc/mister.snes.sdc`.
+  fes as `config/port-sdc/mister.snes.sdc` and `config/port-sdram/mister.snes.toml`.
