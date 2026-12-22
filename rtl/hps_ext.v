@@ -57,9 +57,10 @@ reg [15:0] io_dout;
 reg        dout_en = 0;
 reg  [9:0] byte_cnt;
 
+// FES: module level, as Quartus Pro applies a block variable's initial value on every clock.
+reg  [7:0] cd_req = 0;
 always@(posedge clk_sys) begin
 	reg [15:0] cmd;
-	reg  [7:0] cd_req = 0;
 
 	cd_get <= 0;
 	if(cd_put) cd_req <= cd_req + 1'd1;
@@ -107,12 +108,13 @@ reg [47:0] cd_in;
 reg [47:0] cd_out;
 reg cd_put, cd_get;
 
+// FES: module level, as Quartus Pro applies a block variable's initial value on every clock.
+reg reset_old = 0;
+reg msu_audio_req_old = 0;
+reg msu_audio_seek_old = 0;
+reg msu_track_request_old = 0;
+reg msu_audio_download_old = 0;
 always @(posedge clk_sys) begin
-	reg reset_old = 0;
-	reg msu_audio_req_old = 0;
-	reg msu_audio_seek_old = 0;
-	reg msu_track_request_old = 0;
-	reg msu_audio_download_old = 0;
 
 	cd_put <= 0;
 
