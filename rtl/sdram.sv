@@ -513,8 +513,9 @@ module sdram
 	assign dbg_out_read = out_read;
 	assign dbg_out_bank = out_bank;
 	
+	// FES: module level, as Quartus Pro applies a block variable's initial value on every clock.
+	reg [ 3: 0] cnt = '1;
 	always @(posedge clk) begin
-		reg [ 3: 0] cnt = '1;
 		
 		if (cnt != 4'd15) cnt <= cnt + 1;
 		if (ctrl_rfs) cnt <= '0;
