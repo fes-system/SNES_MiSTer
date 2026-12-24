@@ -23,6 +23,10 @@ an upstream file is marked `FES:` with its reason.
 - PLL: `fes/pll_reconfig_profiles.json` gives the shell the NTSC and PAL
   clock sets for `pll_cfg`'s two K values. The shell retunes its HVIO IOPLL
   between them.
+- `CLK_VIDEO` has no phase (`rtl/pll/pll_0002.v`; upstream asks for -4365 ps).
+  A PLL the DE25 retunes lets all its outputs rise together, whatever phase was
+  asked for, and the timing analysis does not know it. The picture reaches the
+  shell in `CLK_VIDEO`'s own registers, so nothing needs the offset.
 - Altera MegaWizard files: `rtl/chip/CX4/cx4cache.vhd` (altdpram),
   `rtl/chip/SA1/SA1MULT.vhd` (lpm_mult) and `rtl/chip/SPC7110/SPC7110_FIFO.vhd`
   (scfifo) were generated files under Altera's licence, and altdpram is not
