@@ -37,7 +37,7 @@ module  pll_0002(
 		.phase_shift0("0 ps"),
 		.duty_cycle0(50),
 		.output_clock_frequency1("42.954540 MHz"),
-		.phase_shift1("-4365 ps"),
+		.phase_shift1("0 ps"), // FES: upstream -4365 ps; a retuned DE25 PLL gives no phase
 		.duty_cycle1(50),
 		.output_clock_frequency2("21.477270 MHz"),
 		.phase_shift2("0 ps"),
@@ -106,8 +106,8 @@ module  pll_0002(
 		.c_cnt_odd_div_duty_en0("true"),
 		.c_cnt_hi_div1(5),
 		.c_cnt_lo_div1(5),
-		.c_cnt_prst1(9),
-		.c_cnt_ph_mux_prst1(1),
+		.c_cnt_prst1(1), // FES: 0 ps
+		.c_cnt_ph_mux_prst1(0), // FES: 0 ps
 		.c_cnt_in_src1("ph_mux_clk"),
 		.c_cnt_bypass_en1("false"),
 		.c_cnt_odd_div_duty_en1("false"),
