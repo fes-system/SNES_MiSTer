@@ -82,10 +82,11 @@ module sdram
 	localparam MODE_LDM    = 2'b10;
 	localparam MODE_PRE    = 2'b11;
 
-	// FES: init is the PLL's lock, asynchronous to clk: two registers take it
-	// into clk before the edge detect uses it (fes config/port-sdc/mister.snes.sdc
-	// cuts the path into the first).
-	reg [1:0] init_sync = 2'b11;
+	// FES: init is the PLL's lock: two registers take it into clk before the
+	// edge detect uses it. preserve: the FES shell's lock is already in clk, so
+	// the fitter sees no synchroniser here and may take the first register away,
+	// and fes/port.sdc looks for it by name.
+	(* preserve *) reg [1:0] init_sync = 2'b11;
 	always @(posedge clk) init_sync <= {init_sync[0], init};
 
 	// initialization 
