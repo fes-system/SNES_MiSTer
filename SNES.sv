@@ -147,6 +147,7 @@ assign VIDEO_ARY = ary;
 
 wire clock_locked;
 wire clk_mem;
+wire clk_mem_read; // FES: clk_mem 8.9 ns later: the SDRAM's words are taken at the pins on it
 wire clk_sys;
 
 pll pll
@@ -156,6 +157,7 @@ pll pll
 	.outclk_0(clk_mem),
 	.outclk_1(CLK_VIDEO),
 	.outclk_2(clk_sys),
+	.outclk_3(clk_mem_read), // FES
 	.reconfig_to_pll(reconfig_to_pll),
 	.reconfig_from_pll(reconfig_from_pll),
 	.locked(clock_locked)
@@ -813,6 +815,7 @@ sdram sdram
 
 	.init(~clock_locked), // FES: the SDRAM starts after the PLL locks (synchronised in rtl/sdram.sv)
 	.clk(clk_mem),
+	.clk_capture(clk_mem_read), // FES
 	
 	.addr0(sdram_download_en ? sdram_download_addr : ROM_ADDR),
 	.din0(sdram_download_en ? sdram_download_data : ROM_D),
