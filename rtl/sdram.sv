@@ -75,7 +75,7 @@ module sdram
 	localparam STATE_START = STATE_IDLE+1'd1;  // state in which a new command is started
 	localparam STATE_CONT  = STATE_START+RASCAS_DELAY;
 	localparam STATE_READY = STATE_CONT+CAS_LATENCY+1'd1;
-	localparam STATE_LAST  = STATE_READY;      // last state in cycle
+	localparam STATE_LAST  = 3'd7;             // last state in cycle (FES: 8 clocks, as a refresh at init takes the DE25's chip 80 ns)
 	
 	localparam MODE_NORMAL = 2'b00;
 	localparam MODE_RESET  = 2'b01;
@@ -90,7 +90,7 @@ module sdram
 
 	// initialization 
 	reg [2:0] init_state = '0;
-	reg [1:0] mode;
+	reg [1:0] mode = MODE_RESET; // FES: no command before the precharge
 	reg       init_done = 0;
 	// FES: at module scope, where Quartus Pro keeps its initial value (Warning 16754).
 	reg [4:0] reset = 5'h1f;
@@ -105,6 +105,7 @@ module sdram
 		init_old <= init_sync[1]; // FES
 		if (init_old & ~init_sync[1]) begin
 			reset <= 5'h1f; 
+			mode <= MODE_RESET; // FES
 			init_done <= 0;
 		end
 		else if (init_state == STATE_LAST) begin
@@ -145,6 +146,16 @@ module sdram
 	reg         word[2];
 	reg         read[2],write[2],is_sni[2],rfs;
 	
+	// FES: the DE25's chip wants 12 ns between two ACTIVEs, just over a clock, so
+	// a channel 1 read that starts together with channel 0's goes two clocks
+	// later. Its word still arrives before the third clk_sys edge.
+	reg          late1 = 0;
+	// FES: clocks since the last ACTIVE or refresh. A refresh wants every bank precharged:
+	// 6 clocks after ACTIVE. One that would come sooner is left to the next.
+	reg  [ 2: 0] act_age = '1;
+	// FES: the precharge each read owes its bank, two clocks after the READ.
+	reg  [ 2: 0] pre_next = '0, pre_due = '0;
+
 	wire raw_req_test = (addr[0][23:1] != addr0[23:1]);
 
 	reg sni_rd_pending_, sni_wr_pending_;
@@ -152,7 +163,7 @@ module sdram
 	wire sni_wr_pending = sni_wr_pending_ | (sni_wr_req && !old_sni_wr);
 
 	wire can_start_sni =
-		~rfs & ~rfs1 & (
+		~rfs & ~rfs1 & (&act_age) & ( // FES: act_age, the last access's bank is precharged
 			(~read[0] & ~read[1]) &
 			(~write[0] & ~write[1]));
 
@@ -184,15 +195,25 @@ module sdram
 			write <= '{2{0}};
 			is_sni <= '{2{0}};
 			rfs <= 0;
+			late1 <= 0; // FES
 			sni_ready <= 0;
 		end else begin
 			if (st_num < 4'd8) st_num <= st_num + 4'd1;
 			
 			if (st_num == 4'd3) begin
 				// We've completed a read.
-				read <= '{2{0}};
-				is_sni <= '{2{0}};
+				read[0] <= 0;
+				is_sni[0] <= 0;
+				if (!late1) begin // FES: a late channel 1 read ends at 5
+					read[1] <= 0;
+					is_sni[1] <= 0;
+				end
 				rfs <= 0;
+			end
+			if (st_num == 4'd5 && late1) begin // FES
+				read[1] <= 0;
+				is_sni[1] <= 0;
+				late1 <= 0;
 			end
 			if (st_num == 4'd7) begin
 				// We've completed a write.
@@ -308,7 +329,7 @@ module sdram
 				addr[0] <= addr0;
 				word[0] <= word0;
 				read[0] <= raw_req_test;
-				rfs <= ~raw_req_test & rfs1;
+				rfs <= ~raw_req_test & rfs1 & (act_age >= 3'd4); // FES: act_age
 
 				if (raw_req_test || rfs1) st_num <= 1;
 			end
@@ -322,6 +343,7 @@ module sdram
 				read[1] <= 1;
 				write[1] <= 0;
 				is_sni[1] <= 0;
+				late1 <= (state[0].CMD == CTRL_RAS); // FES
 				st_num <= 1;
 			end
 
@@ -364,7 +386,7 @@ module sdram
 //								state[0].ADDR <= addr[0][22:0];
 //								state[0].BANK <= {1'b0,addr[0][23]}; end
 								
-				3'd1: begin state[0].CMD  <= read[1] || rfs     ? CTRL_RAS : CTRL_IDLE;
+				3'd1: begin state[0].CMD  <= (read[1] && !late1) || rfs ? CTRL_RAS : CTRL_IDLE;
 								state[0].ADDR <= addr[1][22:0];
 								state[0].BANK <= {1'b1,addr[1][23]};
 								state[0].RFS  <= rfs; end
@@ -375,9 +397,10 @@ module sdram
 								state[0].SNI <= is_sni[0];
 								state[0].BANK <= {1'b0,addr[0][23]}; end
 
-				3'd3: begin state[0].CMD  <= read[1]           ? CTRL_CAS : CTRL_IDLE;
+				// FES: a late read activates here and reads at 5
+				3'd3: begin state[0].CMD  <= read[1]           ? (late1 ? CTRL_RAS : CTRL_CAS) : CTRL_IDLE;
 								state[0].ADDR <= addr[1][22:0];
-								state[0].RD   <= read[1];
+								state[0].RD   <= read[1] & ~late1;
 								state[0].SNI <= is_sni[1];
 								state[0].BANK <= {1'b1,addr[1][23]}; end
 								
@@ -385,8 +408,11 @@ module sdram
 								state[0].ADDR <= addr[0][22:0];
 								state[0].BANK <= {1'b0,addr[0][23]}; end
 								
-				3'd5: begin state[0].CMD  <= write[1]          ? CTRL_RAS : CTRL_IDLE;
+				3'd5: begin state[0].CMD  <= late1             ? CTRL_CAS :
+								                 write[1]          ? CTRL_RAS : CTRL_IDLE;
 								state[0].ADDR <= addr[1][22:0];
+								state[0].RD   <= late1;
+								state[0].SNI  <= late1 & is_sni[1];
 								state[0].BANK <= {1'b1,addr[1][23]}; end
 
 				3'd6: begin state[0].CMD  <= write[0]                  ? CTRL_CAS : CTRL_IDLE;
@@ -470,6 +496,15 @@ module sdram
 	always @(posedge clk) begin
 		if (ctrl_cmd == CTRL_RAS || ctrl_cmd == CTRL_CAS) SDRAM_BA <= (mode == MODE_NORMAL) ? ctrl_bank : 2'b00;
 
+		// FES: a read's auto precharge would start 3 clocks (34.9 ns) after ACTIVE,
+		// and the DE25's chip wants 42 ns. So a read leaves its bank open, and
+		// PRECHARGE follows 4 clocks after ACTIVE. Requests are clk_sys pulses, so a
+		// channel's next access is 8 clocks away and this slot is free.
+		if (!(&act_age)) act_age <= act_age + 1'd1;
+		if (ctrl_cmd == CTRL_RAS) act_age <= '0;
+		pre_next <= {init_done && ctrl_cmd == CTRL_CAS && !we, ctrl_bank};
+		if (!pre_due[2] || ctrl_cmd == CTRL_IDLE) pre_due <= pre_next;
+
 		casex({init_done,ctrl_rfs,we,mode,ctrl_cmd})
 			{3'bx0x, MODE_NORMAL, CTRL_RAS}: {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE, SDRAM_nCS} <= {CMD_ACTIVE,1'b0};
 			{3'bx1x, MODE_NORMAL, CTRL_RAS}: {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE, SDRAM_nCS} <= {CMD_AUTO_REFRESH,1'b0};
@@ -479,10 +514,16 @@ module sdram
 			// init
 			{3'bxxx,    MODE_LDM, CTRL_RAS}: {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE, SDRAM_nCS} <= {CMD_LOAD_MODE, 1'b0};
 			{3'bxxx,    MODE_PRE, CTRL_RAS}: {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE, SDRAM_nCS} <= {CMD_PRECHARGE, 1'b0};
+			{3'bxxx,  MODE_RESET, CTRL_RAS}: {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE, SDRAM_nCS} <= {(reset < 14 && reset > 3) ? CMD_AUTO_REFRESH : CMD_NOP, 1'b0}; // FES: the chip wants two or more here
 
 										   default: {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE, SDRAM_nCS} <= {CMD_NOP,1'b0};
 		endcase
 		
+		if (pre_due[2] && ctrl_cmd == CTRL_IDLE) begin // FES
+			{SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE, SDRAM_nCS} <= {CMD_PRECHARGE, 1'b0};
+			SDRAM_BA <= pre_due[1:0];
+		end
+
 		dq_oe <= 0; // FES
 		casex({init_done,ctrl_rfs,we,mode,ctrl_cmd})
 			{3'b101, MODE_NORMAL, CTRL_CAS}: begin dq_out <= d; dq_oe <= 1; end // FES
@@ -492,8 +533,9 @@ module sdram
 		if (mode == MODE_NORMAL) begin
 			casex ({we,ctrl_cmd})
 				{1'bx,CTRL_RAS}: SDRAM_A <= a[13:1];
-				{1'b0,CTRL_CAS}: SDRAM_A <= {2'b00,2'b10,a[22:14]};
+				{1'b0,CTRL_CAS}: SDRAM_A <= {2'b00,2'b00,a[22:14]}; // FES: no auto precharge
 				{1'b1,CTRL_CAS}: SDRAM_A <= {dqm  ,2'b10,a[22:14]};
+				{1'bx,CTRL_IDLE}: if (pre_due[2]) SDRAM_A <= '0; // FES: PRECHARGE, one bank
 			endcase;
 		end
 		else if (mode == MODE_LDM && ctrl_cmd == CTRL_RAS) SDRAM_A <= MODE;
