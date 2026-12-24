@@ -45,6 +45,13 @@ an upstream file is marked `FES:` with its reason.
 - Cartridge RAM is 128 KiB, not upstream's 256 KiB: with the DSP's ROMs and
   the shell's frame store, 256 KiB needs 362 of the DE25's 358 M20K blocks. A
   cartridge whose header names 256 KiB wraps at 128 KiB.
+- SDRAM row timing (`rtl/sdram.sv`): the DE25's chip wants 42 ns from ACTIVE
+  to precharge and 12 ns between two ACTIVEs; upstream gives 34.9 ns on reads
+  and 11.6 ns. A read now closes its bank with its own PRECHARGE four clocks
+  after ACTIVE instead of auto precharge. A work RAM read that starts together
+  with a cartridge read goes two clocks later and still arrives before the same
+  `clk_sys` edge. A refresh that would meet a bank not yet precharged is left to
+  the next. Start-up gives the chip its refreshes before the mode register.
 - SDRAM: upstream's controller at CAS latency 2 and 86 MHz, its read timing
   unchanged. A CAS 3 version that took each word a clock later lost SA-1 and
   DSP games, which need the word two `clk_sys` after the request. fes reviews
