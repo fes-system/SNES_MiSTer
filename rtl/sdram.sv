@@ -15,6 +15,7 @@ module sdram
 	// cpu/chipset interface
 	input             init,			// init signal after FPGA config to initialize RAM
 	input             clk,			// sdram is accessed at up to 128MHz
+	input             clk_capture,	// FES: clk's rate, later: the DQ pins' registers take the read words on it
 
 	input     [23: 0] addr0,
 	input     [15: 0] din0,
@@ -70,6 +71,7 @@ module sdram
 	localparam NO_WRITE_BURST = 1'd1; // 0=write burst enabled, 1=only single access write
 
 	localparam bit [12:0] MODE = {3'b000, NO_WRITE_BURST, OP_MODE, CAS_LATENCY, ACCESS_TYPE, BURST}; 
+	localparam bit [12:0] EXT_MODE = 13'd0; // FES: the DE25's chips' extended mode register: full drive strength, all banks refreshed
 	
 	localparam STATE_IDLE  = 3'd0;             // state to check the requests
 	localparam STATE_START = STATE_IDLE+1'd1;  // state in which a new command is started
@@ -96,6 +98,7 @@ module sdram
 	// FES: at module scope, where Quartus Pro keeps its initial value (Warning 16754).
 	reg [4:0] reset = 5'h1f;
 	reg init_old = 0;
+	wire init_ext = (reset == 2); // FES: the second LOAD MODE goes to the extended mode register (BA = 2)
 	always @(posedge clk) begin
 		
 		if(mode != MODE_NORMAL || init_state != STATE_IDLE || reset) begin
@@ -113,7 +116,7 @@ module sdram
 			if(reset != 0) begin
 				reset <= reset - 5'd1;
 				if (reset == 15) begin mode <= MODE_PRE; end
-				else if(reset == 4) begin mode <= MODE_LDM; end
+				else if(reset == 4 || reset == 3) begin mode <= MODE_LDM; end // FES: twice, see init_ext
 				else                mode <= MODE_RESET;
 			end
 			else begin
@@ -451,31 +454,34 @@ module sdram
 	wire        ctrl_rfs   = state[0].RFS;
 	
 	wire       data_read = state[3].RD;
-	wire [1:0] data_bank  = state[3].BANK;
-	wire       data_rfs  = state[3].RFS;
-	wire       data_sni  = state[3].SNI;
 	wire       out_read  = state[4].RD;
 //	wire       out_addr0  = state[4].ADDR[0];
 	wire [1:0] out_bank  = state[4].BANK;
 	wire       out_sni   = state[4].SNI;
 	
-	reg [15:0] rbuf;
-	reg [15:0] dout_buf[2], sni_dout_buf;
-	reg data_read0_new;
-	always @(posedge clk) begin
-		if (data_read) rbuf <= SDRAM_DQ;
-		
-		data_read0_new <= 0;
-		if (data_read && !data_bank[1] && !data_rfs && !data_sni) begin
-			data_read0_new <= 1;
-		end
+	// FES: the read word comes through the shell's capture, whose registers sit
+	// in the DQ pins, not from a register in the fabric. It is here from clk's
+	// falling edge half a clock before out_read, and dout_buf takes it on the
+	// same edge as upstream's. Upstream also showed channel 0's word one clock
+	// before that, straight from the register. The clk_sys edge that uses it
+	// comes a clock after dout_buf has it, so that way past dout_buf is gone.
+	wire [15:0] rbuf;
+	fes_sdram_capture #(.FALLING(1)) dq_capture
+	(
+		.capture_clock(clk_capture),
+		.clock(clk),
+		.SDRAM_DQ(SDRAM_DQ),
+		.data(rbuf)
+	);
 
+	reg [15:0] dout_buf[2], sni_dout_buf;
+	always @(posedge clk) begin
 		if (out_read) begin
 			if (out_sni) sni_dout_buf <= rbuf; 
 			else dout_buf[out_bank[1]] <= rbuf;
 		end
 	end
-	wire [15:0] dout_temp_0 = data_read0_new ? rbuf : dout_buf[0];
+	wire [15:0] dout_temp_0 = dout_buf[0];
 	assign dout0 = addr0[0] && !word[0] ? {dout_temp_0[15:8],dout_temp_0[15:8]} : dout_temp_0;
 	assign dout1 = addr1[0] && !word[1] ? {dout_buf[1][15:8],dout_buf[1][15:8]} : dout_buf[1];
 	assign sni_dout = sni_addr[0] && !sni_word ? {sni_dout_buf[15:8],sni_dout_buf[15:8]} : sni_dout_buf;
@@ -495,7 +501,7 @@ module sdram
 	wire        we = ctrl_we;
 	wire  [1:0] dqm = ~ctrl_be;
 	always @(posedge clk) begin
-		if (ctrl_cmd == CTRL_RAS || ctrl_cmd == CTRL_CAS) SDRAM_BA <= (mode == MODE_NORMAL) ? ctrl_bank : 2'b00;
+		if (ctrl_cmd == CTRL_RAS || ctrl_cmd == CTRL_CAS) SDRAM_BA <= (mode == MODE_NORMAL) ? ctrl_bank : (mode == MODE_LDM && init_ext) ? 2'b10 : 2'b00; // FES: init_ext
 
 		// FES: a read's auto precharge would start 3 clocks (34.9 ns) after ACTIVE,
 		// and the DE25's chip wants 42 ns. So a read leaves its bank open, and
@@ -539,7 +545,7 @@ module sdram
 				{1'bx,CTRL_IDLE}: if (pre_due[2]) SDRAM_A <= '0; // FES: PRECHARGE, one bank
 			endcase;
 		end
-		else if (mode == MODE_LDM && ctrl_cmd == CTRL_RAS) SDRAM_A <= MODE;
+		else if (mode == MODE_LDM && ctrl_cmd == CTRL_RAS) SDRAM_A <= init_ext ? EXT_MODE : MODE; // FES
 		else if (mode == MODE_PRE && ctrl_cmd == CTRL_RAS) SDRAM_A <= 13'b0010000000000;
 		else SDRAM_A <= '0;
 	end
