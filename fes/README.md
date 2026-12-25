@@ -56,13 +56,21 @@ an upstream file is marked `FES:` with its reason.
   with a cartridge read goes two clocks later and still arrives before the same
   `clk_sys` edge. A refresh that would meet a bank not yet precharged is left to
   the next. Start-up gives the chip its refreshes before the mode register.
-- SDRAM: upstream's controller at CAS latency 2 and 86 MHz, its read timing
-  unchanged. A CAS 3 version that took each word a clock later lost SA-1 and
-  DSP games, which need the word two `clk_sys` after the request. fes reviews
-  the read timing in `config/port-sdram/mister.snes.toml`. `rtl/sdram.sv`
-  drives `SDRAM_DQ` from a registered word and enable (Quartus Pro drives no
-  inout procedurally), and starts after the PLL locks, through a two-register
-  synchroniser.
+- SDRAM: upstream's controller at CAS latency 2 and 86 MHz. A CAS 3 version that
+  took each word a clock later lost SA-1 and DSP games, which need the word two
+  `clk_sys` after the request. `rtl/sdram.sv` drives `SDRAM_DQ` from a registered
+  word and enable (Quartus Pro drives no inout procedurally), and starts after
+  the PLL locks, through a two-register synchroniser. Start-up loads the extended
+  mode register too, because the DE25's chips are mobile SDRAM.
+- SDRAM read: the DQ pins' own registers take the word (the shell's
+  `fes_sdram_capture`) on a fourth PLL output, 8.9 ns after the controller's clock
+  (`rtl/pll.v`, `fes/sdram.toml`). Upstream's register in the fabric left 0.05 ns
+  of setup at best, and a build missed it now and then. The timing analysis also
+  knows no board delay and no load on the pins: two of three DE25-Nano boards
+  answer about 1 ns later than it says (2026-12-24, measured with the Mega Drive).
+  The core sees each word at the same `clk_sys` edge as before. The core retunes
+  the PLL, so the shell makes the clock from the output's high time, in whole VCO
+  periods.
 - Quartus Pro (the DE25's toolchain) is stricter than Quartus Standard: a net
   or variable is declared before its first use (the block at the top of
   `SNES.sv`), only variables are assigned procedurally (`USER_OUT`'s and the
@@ -76,5 +84,5 @@ an upstream file is marked `FES:` with its reason.
   the SDRAM uninitialised). It also does not pass a Verilog `1'b1` into a VHDL
   `std_logic` generic as `'1'`, so `main.v` no longer overrides
   `DSP_LHRomMap`'s `USE_DSPn` (it left the DSP out of the build).
-- `SNES.sdc` keeps only the derives. SNES's own constraints are reviewed in
-  fes as `config/port-sdc/mister.snes.sdc` and `config/port-sdram/mister.snes.toml`.
+- `SNES.sdc` keeps only the derives. SNES's own constraints are in
+  `fes/port.sdc` and `fes/sdram.toml`.

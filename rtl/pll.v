@@ -11,6 +11,7 @@ module pll (
 		output wire        outclk_0,          //           outclk0.clk
 		output wire        outclk_1,          //           outclk1.clk
 		output wire        outclk_2,          //           outclk2.clk
+		output wire        outclk_3,          // FES: outclk_0, 8.9 ns later, for the SDRAM read
 		output wire        locked,            //            locked.export
 		input  wire [63:0] reconfig_to_pll,   //   reconfig_to_pll.reconfig_to_pll
 		output wire [63:0] reconfig_from_pll  // reconfig_from_pll.reconfig_from_pll
@@ -22,6 +23,7 @@ module pll (
 		.outclk_0          (outclk_0),          //           outclk0.clk
 		.outclk_1          (outclk_1),          //           outclk1.clk
 		.outclk_2          (outclk_2),          //           outclk2.clk
+		.outclk_3          (outclk_3),          // FES
 		.locked            (locked),            //            locked.export
 		.reconfig_to_pll   (reconfig_to_pll),   //   reconfig_to_pll.reconfig_to_pll
 		.reconfig_from_pll (reconfig_from_pll)  // reconfig_from_pll.reconfig_from_pll
