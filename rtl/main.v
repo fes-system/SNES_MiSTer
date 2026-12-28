@@ -97,6 +97,11 @@ module main (
 	input      [15:0] IO_DAT,
 	input             IO_WR,
 
+	// FES: the user's DSP chip ROM (rtl/chip/DSP/DSPn.vhd)
+	input      [12:0] DSP_LD_ADDR,
+	input      [15:0] DSP_LD_DATA,
+	input             DSP_LD_WR,
+
 	input       [4:0] DBG_BG_EN,
 	input             DBG_CPU_EN,
 
@@ -427,6 +432,10 @@ DSP_LHRomMap DSP_LHRomMap
 	.ext_rtc(EXT_RTC),
 	
 	.cc_dip(CC_DIP),
+
+	.dsp_ld_addr(DSP_LD_ADDR),
+	.dsp_ld_data(DSP_LD_DATA),
+	.dsp_ld_wr(DSP_LD_WR),
 
 	.ss_busy(SS_BUSY),
 	.ss_ram_a(SS_EXT_ADDR[11:0]),

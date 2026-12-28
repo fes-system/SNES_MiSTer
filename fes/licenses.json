@@ -191,6 +191,12 @@
       "path": "rtl/chip/BSX/BSX_MCC.vhd"
     },
     {
+      "basis": "override: sample BS-X broadcast ('Welcome to MiSTer!'), not a dump of Nintendo's data; added by the core's author, srg320, with BSX support (upstream 79789ea) under the repository's GPL-3 licence",
+      "copyright": [],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/BSX/bsx121-124.mif"
+    },
+    {
       "basis": "repository: LICENSE",
       "copyright": [],
       "license": "GPL-3.0-or-later",
@@ -201,6 +207,14 @@
       "copyright": [],
       "license": "GPL-3.0-or-later",
       "path": "rtl/chip/CX4/CX4Map.vhd"
+    },
+    {
+      "basis": "header",
+      "copyright": [
+        "Copyright (C) 2026 the FES contributors"
+      ],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/CX4/cx4_table.mif"
     },
     {
       "basis": "header",

@@ -20,7 +20,11 @@ entity DSPn is
 		DP_SEL      : in std_logic;
 
 		VER			: in std_logic_vector(2 downto 0); -- 00-DSP1, 01-DSP2, 10-DSP3, 11-DSP4
-		REV			: in std_logic;                     --  1-DSP1B
+
+		-- FES: the user's chip ROM, in 16-bit words (see PROG_ROM)
+		ROM_LD_ADDR	: in std_logic_vector(12 downto 0);
+		ROM_LD_DATA	: in std_logic_vector(15 downto 0);
+		ROM_LD_WR	: in std_logic;
 
 		SS_BUSY			: in std_logic;
 		CA				: in std_logic_vector(23 downto 0);
@@ -89,9 +93,11 @@ architecture rtl of DSPn is
 	signal IDB		: std_logic_vector(15 downto 0);
 	signal ALU_R	: std_logic_vector(15 downto 0);
 	
-	signal PROG_ROM_ADDR : std_logic_vector(12 downto 0);
+	signal ROM_LD_LOW	: std_logic_vector(15 downto 0);
+	signal PROG_ROM_WE, DATA_ROM_WE : std_logic;
+	signal PROG_ROM_ADDR : std_logic_vector(10 downto 0);
 	signal PROG_ROM_Q	: std_logic_vector(23 downto 0);
-	signal DATA_ROM_ADDR : std_logic_vector(12 downto 0);
+	signal DATA_ROM_ADDR : std_logic_vector(10 downto 0);
 	signal DATA_ROM_Q	: std_logic_vector(15 downto 0);
 	signal DATA_RAM_DI	: std_logic_vector(7 downto 0);
 	signal DATA_RAM_ADDR_A, DATA_RAM_ADDR_B	: std_logic_vector(10 downto 0);
@@ -480,30 +486,42 @@ begin
 		end if;
 	end process; 
 
-	PROG_ROM_ADDR <= std_logic_vector(unsigned(PC) + ("0"&x"000")) when VER="000" and REV='0' else
-	                 std_logic_vector(unsigned(PC) + ("0"&x"4F2")) when VER="000" and REV='1' else
-	                 std_logic_vector(unsigned(PC) + ("0"&x"9E5")) when VER="001" else
-	                 std_logic_vector(unsigned(PC) + ("1"&x"0B8")) when VER="010" else
-	                 std_logic_vector(unsigned(PC) + ("1"&x"6BD")) when VER="011" else
-	                 std_logic_vector(unsigned(PC) + ("1"&x"D8B"));
+	-- FES: upstream builds dumps of the DSP-1, 1B, 2, 3, 4 and ST010 programs in
+	-- here. They are not free, so these memories start empty and take the user's
+	-- own copy of the one chip the cartridge has, before the cartridge itself:
+	-- 2048 program words of 32 bits (bits 31..24 unused), low half first, then
+	-- the data words. No chip's program is longer: the PC has 11 bits.
+	PROG_ROM_WE <= ROM_LD_WR and not ROM_LD_ADDR(12) and ROM_LD_ADDR(0);
+	DATA_ROM_WE <= ROM_LD_WR and ROM_LD_ADDR(12);
 
-	PROG_ROM : entity work.spram_sz generic map(13, 24, 8096, "rtl/chip/DSP/dsp11b23410_p.mif")
+	process(CLK)
+	begin
+		if rising_edge(CLK) then
+			if ROM_LD_WR = '1' and ROM_LD_ADDR(0) = '0' then
+				ROM_LD_LOW <= ROM_LD_DATA;
+			end if;
+		end if;
+	end process;
+
+	PROG_ROM_ADDR <= ROM_LD_ADDR(11 downto 1) when PROG_ROM_WE = '1' else PC;
+	PROG_ROM : entity work.spram generic map(11, 24)
 	port map(
 		clock		=> CLK,
 		address	=> PROG_ROM_ADDR,
+		data		=> ROM_LD_DATA(7 downto 0) & ROM_LD_LOW,
+		wren		=> PROG_ROM_WE,
 		q			=> PROG_ROM_Q
 	);
 
-	DATA_ROM_ADDR <= std_logic_vector(unsigned(RP( 9 downto 0)) + ("0"&x"000")) when VER="000" and REV='0' else
-	                 std_logic_vector(unsigned(RP( 9 downto 0)) + ("0"&x"400")) when VER="000" and REV='1' else
-	                 std_logic_vector(unsigned(RP( 9 downto 0)) + ("0"&x"800")) when VER="001" else
-	                 std_logic_vector(unsigned(RP( 9 downto 0)) + ("0"&x"C00")) when VER="010" else
-	                 std_logic_vector(unsigned(RP( 9 downto 0)) + ("1"&x"000")) when VER="011" else
-	                 std_logic_vector(unsigned(RP(10 downto 0)) + ("1"&x"400"));
-	DATA_ROM : entity work.spram_sz generic map(13, 16, 7168, "rtl/chip/DSP/dsp11b23410_d.mif")
+	DATA_ROM_ADDR <= ROM_LD_ADDR(10 downto 0) when DATA_ROM_WE = '1' else
+	                 RP(10 downto 0) when VER(2) = '1' else -- ST010
+	                 "0" & RP(9 downto 0);
+	DATA_ROM : entity work.spram generic map(11, 16)
 	port map(
 		clock		=> CLK,
 		address	=> DATA_ROM_ADDR,
+		data		=> ROM_LD_DATA,
+		wren		=> DATA_ROM_WE,
 		q			=> DATA_ROM_Q
 	);
 	

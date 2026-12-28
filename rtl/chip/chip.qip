@@ -1,4 +1,5 @@
 set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) CX4/CX4.vhd ]
+set_global_assignment -name MIF_FILE [file join $::quartus(qip_path) CX4/cx4_table.mif ]
 set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) CX4/cx4cache.vhd ]
 set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) CX4/CX4Map.vhd ]
 set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) DSP/DSPn.vhd ]
@@ -25,6 +26,7 @@ set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) Sufami/Suf
 set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) BSX/BSX_MCC.vhd ]
 set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) BSX/BSX_DP.vhd ]
 set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) BSX/BSX_BS.vhd ]
+set_global_assignment -name MIF_FILE [file join $::quartus(qip_path) BSX/bsx121-124.mif ]
 set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) BSX/BSXMap.vhd ]
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) MSU1/MSU.sv ]
 set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) RTC4513.vhd ]

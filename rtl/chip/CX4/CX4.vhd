@@ -1425,7 +1425,8 @@ begin
 		end if;
 	end process;
 
-	DATA_ROM : entity work.spram generic map(10, 24, "rtl/chip/CX4/drom.mif")
+	-- FES: the table is generated from its formulas (fes/cx4_table.py); upstream's is a dump of the chip.
+	DATA_ROM : entity work.spram generic map(10, 24, "rtl/chip/CX4/cx4_table.mif")
 	port map(
 		clock		=> not CLK,
 		address	=> DATA_ROM_ADDR,

@@ -24,3 +24,77 @@ family_label = "Super Nintendo Entertainment System"
 
 [licence]
 default = "GPL-3.0-or-later"  # applies only to files without a header
+
+[[licence.overrides]]
+path = "rtl/chip/BSX/bsx121-124.mif"
+license = "GPL-3.0-or-later"
+reason = "sample BS-X broadcast ('Welcome to MiSTer!'), not a dump of Nintendo's data; added by the core's author, srg320, with BSX support (upstream 79789ea) under the repository's GPL-3 licence"
+
+# The user's own copy of the cartridge's NEC DSP. FES reads which chip a game
+# has from its header and sends that file only; the rest need none.
+
+[[firmware.slots]]
+id = "snes_dsp1"
+required = false
+delivery = "mister-snes-chip"
+
+[[firmware.slots.files]]
+role = "dsp1"
+target_index = 0x80
+candidates = ["dsp1.rom", "dsp1.bin"]
+sizes = [8192, 10240]
+
+[[firmware.slots]]
+id = "snes_dsp1b"
+required = false
+delivery = "mister-snes-chip"
+
+[[firmware.slots.files]]
+role = "dsp1b"
+target_index = 0x80
+candidates = ["dsp1b.rom", "dsp1b.bin"]
+sizes = [8192, 10240]
+
+[[firmware.slots]]
+id = "snes_dsp2"
+required = false
+delivery = "mister-snes-chip"
+
+[[firmware.slots.files]]
+role = "dsp2"
+target_index = 0x80
+candidates = ["dsp2.rom", "dsp2.bin"]
+sizes = [8192, 10240]
+
+[[firmware.slots]]
+id = "snes_dsp3"
+required = false
+delivery = "mister-snes-chip"
+
+[[firmware.slots.files]]
+role = "dsp3"
+target_index = 0x80
+candidates = ["dsp3.rom", "dsp3.bin"]
+sizes = [8192, 10240]
+
+[[firmware.slots]]
+id = "snes_dsp4"
+required = false
+delivery = "mister-snes-chip"
+
+[[firmware.slots.files]]
+role = "dsp4"
+target_index = 0x80
+candidates = ["dsp4.rom", "dsp4.bin"]
+sizes = [8192, 10240]
+
+[[firmware.slots]]
+id = "snes_st010"
+required = false
+delivery = "mister-snes-chip"
+
+[[firmware.slots.files]]
+role = "st010"
+target_index = 0x80
+candidates = ["st010.rom", "st010.bin"]
+sizes = [53248, 69632]

@@ -46,8 +46,19 @@ an upstream file is marked `FES:` with its reason.
   `NEW_DATA_WITH_NBE_READ`, the same as upstream's `NO_NBE` without byte masks.
   `spram` reads `OLD_DATA` during a write, as Agilex 5's single port has no
   new-data mode: only the write's own clock sees the old word.
-- Cartridge RAM is 128 KiB, not upstream's 256 KiB: with the DSP's ROMs and
-  the shell's frame store, 256 KiB needs 362 of the DE25's 358 M20K blocks. A
+- Chip programs the user supplies (`rtl/chip/DSP/DSPn.vhd`, `[[firmware.slots]]`
+  in `fes/port.toml`): upstream builds dumps of the DSP-1, 1B, 2, 3, 4 and ST010
+  into the core. They are not free, so they are not in this branch or in the
+  core. FES sends the user's own file of the chip a cartridge has, on download
+  index 0x80, before the cartridge; it refuses a game whose file is missing. No
+  other game needs one. `releases/` is without upstream's builds, which contain
+  the dumps: delete any that an upstream merge brings back, with
+  `dsp11b23410_*.mif` and `drom.mif`.
+- CX4 table (`rtl/chip/CX4/cx4_table.mif`): written by `fes/cx4_table.py` from
+  its formulas in place of upstream's `drom.mif`, a dump of the chip's table.
+- Cartridge RAM is 128 KiB, not upstream's 256 KiB: with
+  upstream's DSP ROMs and the shell's frame store, 256 KiB needed 362 of the
+  DE25's 358 M20K blocks. A
   cartridge whose header names 256 KiB wraps at 128 KiB.
 - SDRAM row timing (`rtl/sdram.sv`): the DE25's chip wants 42 ns from ACTIVE
   to precharge and 12 ns between two ACTIVEs; upstream gives 34.9 ns on reads

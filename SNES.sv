@@ -389,6 +389,7 @@ wire code_index = &ioctl_index;
 wire code_download = ioctl_download & code_index;
 assign cart_download = ioctl_download & ((ioctl_index[5:0] == 6'h01) | (ioctl_index[7:0] == 0));
 assign spc_download = ioctl_download & ioctl_index[5:0] == 6'h04;
+wire dsp_download = ioctl_download & (ioctl_index == 8'h80); // FES
 assign ssbin_download = ioctl_download & ((ioctl_index[5:0] == 6'h00) & (ioctl_index[7:6] == 2'd1));
 
 
@@ -599,6 +600,11 @@ main main
 	.IO_ADDR(ioctl_addr[16:0]),
 	.IO_DAT(ioctl_dout),
 	.IO_WR(spc_download & ioctl_wr),
+
+	// FES: the user's DSP chip ROM, sent before a cartridge that has the chip
+	.DSP_LD_ADDR(ioctl_addr[13:1]),
+	.DSP_LD_DATA(ioctl_dout),
+	.DSP_LD_WR(dsp_download & ioctl_wr),
 	
 	.TURBO(status[4] & turbo_allow),
 	.TURBO_ALLOW(turbo_allow),
