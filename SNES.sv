@@ -105,6 +105,8 @@ logic JOY2_P6_DI;
 reg bk_pending;
 reg bk_ena = 0;
 reg old_downloading = 0;
+reg dsp_user_pending = 1'b0; // FES: set when user chip ROM arrives on index 0x80
+reg dsp_user_active  = 1'b0; // FES: latched on cartridge download start
 reg  bk_loading = 0;
 reg  bk_state   = 0;
 wire [35:0] EXT_BUS;
@@ -602,6 +604,7 @@ main main
 	.IO_WR(spc_download & ioctl_wr),
 
 	// FES: the user's DSP chip ROM, sent before a cartridge that has the chip
+	.DSP_USE_USER(dsp_user_active),
 	.DSP_LD_ADDR(ioctl_addr[13:1]),
 	.DSP_LD_DATA(ioctl_dout),
 	.DSP_LD_WR(dsp_download & ioctl_wr),
@@ -1220,7 +1223,12 @@ reg cart_ready = 0;
 reg ssbin_ready = 0;
 always @(posedge clk_sys) begin
 	old_downloading <= cart_download;
-	if(~old_downloading & cart_download) bk_ena <= 0;
+	if (dsp_download && ioctl_wr) dsp_user_pending <= 1'b1;
+	if(~old_downloading & cart_download) begin
+		bk_ena <= 0;
+		dsp_user_active <= dsp_user_pending;
+		dsp_user_pending <= 1'b0;
+	end
 
 	if(old_downloading & ~cart_download) cart_ready <= 1;
 

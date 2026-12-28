@@ -36,7 +36,7 @@ reason = "sample BS-X broadcast ('Welcome to MiSTer!'), not a dump of Nintendo's
 [[firmware.slots]]
 id = "snes_dsp1"
 required = false
-delivery = "mister-snes-chip"
+delivery = "mister-snes-chip-optional"
 
 [[firmware.slots.files]]
 role = "dsp1"
@@ -47,7 +47,7 @@ sizes = [8192, 10240]
 [[firmware.slots]]
 id = "snes_dsp1b"
 required = false
-delivery = "mister-snes-chip"
+delivery = "mister-snes-chip-optional"
 
 [[firmware.slots.files]]
 role = "dsp1b"
