@@ -710,6 +710,14 @@ def run_python_tests() -> int:
     mul_iw, mul_ow, mul_ew = _measure(0x00, [1000, 2000], 1)
     par_iw, par_ow, par_ew = _measure(0x02, par_ref, 4)
     prj_iw, prj_ow, prj_ew = _measure(0x06, [600, 200, 100], 3)
+    _measure(0x01, [0x4000, 0x1000, 0x0800, 0x0400], 0)
+    sub_iw, sub_ow, sub_ew = _measure(0x03, [100, 200, 300], 3)
+    obj_iw, obj_ow, obj_ew = _measure(0x0D, [100, 200, 300], 3)
+    scl_iw, scl_ow, scl_ew = _measure(0x0B, [100, 200, 300], 1)
+    rad_iw, rad_ow, rad_ew = _measure(0x08, [100, 200, 300], 2)
+    rng_iw, rng_ow, rng_ew = _measure(0x18, [100, 200, 300, 400], 1)
+    rng2_iw, rng2_ow, rng2_ew = _measure(0x38, [100, 200, 300, 400], 1)
+    tri_iw, tri_ow, tri_ew = _measure(0x04, [0x1234, 500], 2)
     # Raster per-word latency
     _wait_d1(lat_sim)
     lat_sim.write_byte(0x0A)
@@ -734,6 +742,13 @@ def run_python_tests() -> int:
         ("end->cmd (mul)", mul_ew <= 5, mul_ew, "<=5"),
         ("INk->INk+1 (par)", max(par_iw[2:]) <= 5, par_iw[2:], "<=5"),
         ("OUTk->OUTk+1 (par)", max(par_ow[1:]) <= 3, par_ow[1:], "<=3"),
+        ("OUT (sub)", sub_ow[0] <= 12 and max(sub_ow[1:]) <= 10 and sub_ew <= 5, (sub_ow, sub_ew), "<=12/10/5"),
+        ("OUT (obj)", obj_ow[0] <= 12 and max(obj_ow[1:]) <= 12 and obj_ew <= 5, (obj_ow, obj_ew), "<=12/12/5"),
+        ("OUT (scl)", scl_ow[0] <= 8 and scl_ew <= 5, (scl_ow, scl_ew), "<=8/5"),
+        ("OUT (rad)", rad_ow[0] <= 9 and rad_ow[1] <= 3 and rad_ew <= 5, (rad_ow, rad_ew), "<=9/3/5"),
+        ("OUT (rng)", rng_ow[0] <= 10 and rng_ew <= 5, (rng_ow, rng_ew), "<=10/5"),
+        ("OUT (rng2)", rng2_ow[0] <= 10 and rng2_ew <= 5, (rng2_ow, rng2_ew), "<=10/5"),
+        ("OUT1 (tri)", tri_ow[1] <= 3 and tri_ew <= 6, (tri_ow, tri_ew), "w1<=3,e<=6"),
         ("cmd->IN0 (ras)", ras_in0 <= 7, ras_in0, "<=7"),
         ("OUTk->OUTk+1 (ras)", max(ras_ow[1:]) <= 3, ras_ow[1:], "<=3"),
         ("end->cmd (ras)", ras_ew <= 6, ras_ew, "<=6"),
@@ -745,6 +760,45 @@ def run_python_tests() -> int:
             failures += 1
         else:
             print(f"  [PASS] latency {lname}: {val} ({bound})")
+
+    # Unpolled SlowROM tests (14 DSP cycles after last input, 12 DSP cycles between outputs)
+    slow_s = DSPnSim(prog, data)
+    slow_ref = DSPnSim(prog, data)
+    slow_s.run_cmd(0x01, [0x4000, 0x1000, 0x0800, 0x0400], 0)
+    slow_ref.run_cmd(0x01, [0x4000, 0x1000, 0x0800, 0x0400], 0)
+    for cname, cmd, inp, nout in [
+        ("slow_mul", 0x00, [1000, 2000], 1),
+        ("slow_sub", 0x03, [100, 200, 300], 3),
+        ("slow_obj", 0x0D, [100, 200, 300], 3),
+        ("slow_scl", 0x0B, [100, 200, 300], 1),
+        ("slow_rad", 0x08, [100, 200, 300], 2),
+        ("slow_rng", 0x18, [100, 200, 300, 400], 1),
+        ("slow_rng2", 0x38, [100, 200, 300, 400], 1),
+    ]:
+        _wait_d1(slow_s)
+        slow_s.write_byte(cmd)
+        for w in inp:
+            _wait_d0(slow_s)
+            slow_s.write_byte(w & 0xFF)
+            slow_s.write_byte((w >> 8) & 0xFF)
+        for _ in range(14):
+            slow_s.step()
+        got = []
+        ok_rqm = (slow_s.rqm == 1)
+        for wi in range(nout):
+            if wi > 0:
+                for _ in range(12):
+                    slow_s.step()
+                ok_rqm = ok_rqm and (slow_s.rqm == 1)
+            lo = slow_s.read_byte()
+            hi = slow_s.read_byte()
+            got.append(s16(lo | (hi << 8)))
+        want, _ = slow_ref.run_cmd(cmd, inp, nout)
+        if ok_rqm and got == want:
+            print(f"  [PASS] {cname:14s} (0x{cmd:02X}) out={got}")
+        else:
+            print(f"  [FAIL] {cname:14s} (0x{cmd:02X}) ok_rqm={ok_rqm} got={got} want={want}")
+            failures += 1
 
     # Unpolled FastROM simulation (8 DSP cycles between consecutive words, no RQM poll)
     fast = DSPnSim(prog, data)

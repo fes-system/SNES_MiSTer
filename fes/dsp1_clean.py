@@ -1094,51 +1094,128 @@ def build_program() -> tuple[list[int], list[int]]:
     a.call("sub_attitude")
     a.jmp("cmd_loop")
 
+    # Enter with DP = R_MAT_A/B/C, RQM=1 already set by cmd_loop
     a.label("cmd_obj_common")
-    read_n_into(IN0, 3)
-    a_zero(); st_ram(T_CNT, SRC_A)
-    a.label("obj_lp")
-    ld_ram(T_MAT, DST_A); add_ram(T_CNT)
-    a.mov(DST_TRB, SRC_A); a.mov(DST_DP, SRC_A); a.mov(DST_K, SRC_RAM)
-    ld_ram(IN0, DST_L); a_eq_m(); st_ram(T0, SRC_A)
-    a.mov(DST_A, SRC_TRB); a.ld(DST_B, 3); a.op(alu=ALU_ADD, acc=ACC_A, p=P_IDB, src=SRC_B)
-    a.mov(DST_DP, SRC_A); a.mov(DST_K, SRC_RAM)
-    ld_ram(IN1, DST_L); ld_ram(T0, DST_A); a.op(alu=ALU_ADD, acc=ACC_A, p=P_M); st_ram(T0, SRC_A)
-    a.mov(DST_A, SRC_TRB); a.ld(DST_B, 6); a.op(alu=ALU_ADD, acc=ACC_A, p=P_IDB, src=SRC_B)
-    a.mov(DST_DP, SRC_A); a.mov(DST_K, SRC_RAM)
-    ld_ram(IN2, DST_L); ld_ram(T0, DST_A); a.op(alu=ALU_ADD, acc=ACC_A, p=P_M)
-    a.call("sub_write_a")
-    a.call("sub_inc_cnt3"); a.jnza("obj_lp")
+    a.label("obj_w0"); a.jqm("obj_w0")
+    a.mov(DST_TR, SRC_DR)                                                # TR = X, RQM=1 for Y
+    a.label("obj_w1"); a.jqm("obj_w1")
+    a.mov(DST_TRB, SRC_DR)                                               # TRB = Y, RQM=1 for Z
+    # Col 0: M00 (+0), M10 (+3), M20 (+6)
+    a.op(src=SRC_RAM, dst=DST_K, dpl=DPL_INC)                            # K = M00 (+0), DP = +1
+    a.op(src=SRC_TR, dst=DST_L, dpl=DPL_INC)                             # L = X, DP = +2
+    a.op(alu=ALU_XOR, acc=ACC_A, p=P_IDB, src=SRC_A, dpl=DPL_INC)        # A = 0, DP = +3
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_M, src=SRC_RAM, dst=DST_K, dpl=DPL_INC)  # A = M00*X, K = M10 (+3), DP = +4
+    a.op(src=SRC_TRB, dst=DST_L, dpl=DPL_INC)                            # L = Y, DP = +5
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M, dpl=DPL_INC)                     # A += M10*Y, DP = +6
+    a.op(src=SRC_RAM, dst=DST_K, dpl=DPL_DEC)                            # K = M20 (+6), DP = +5
+    a.label("obj_w2"); a.jqm("obj_w2")
+    a.op(src=SRC_DRNF, dst=DST_B, dpl=DPL_DEC)                           # B = Z, DP = +4
+    a.op(src=SRC_B, dst=DST_L, dpl=DPL_DEC)                              # L = Z, DP = +3
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M, dpl=DPL_DEC)                     # A += M20*Z, DP = +2
+    a.op(src=SRC_A, dst=DST_DR, dpl=DPL_DEC)                             # DR = OUT0, RQM=1, DP = +1!
+    # Col 1: M01 (+1), M11 (+4), M21 (+7) while host reads OUT0
+    a.op(src=SRC_RAM, dst=DST_K, dpl=DPL_INC)                            # K = M01 (+1), DP = +2
+    a.op(src=SRC_TR, dst=DST_L, dpl=DPL_INC)                             # L = X, DP = +3
+    a.op(alu=ALU_XOR, acc=ACC_A, p=P_IDB, src=SRC_A, dpl=DPL_INC)        # A = 0, DP = +4
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_M, src=SRC_RAM, dst=DST_K, dpl=DPL_INC)  # A = M01*X, K = M11 (+4), DP = +5
+    a.op(src=SRC_TRB, dst=DST_L, dpl=DPL_INC)                            # L = Y, DP = +6
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M, dpl=DPL_INC)                     # A += M11*Y, DP = +7
+    a.op(src=SRC_RAM, dst=DST_K, dpl=DPL_DEC)                            # K = M21 (+7), DP = +6
+    a.op(src=SRC_B, dst=DST_L, dpl=DPL_DEC)                              # L = Z, DP = +5
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M, dpl=DPL_DEC)                     # A += M21*Z, DP = +4
+    a.op(dpl=DPL_DEC)                                                    # DP = +3
+    a.label("obj_w3"); a.jqm("obj_w3")
+    a.op(src=SRC_A, dst=DST_DR, dpl=DPL_DEC)                             # DR = OUT1, RQM=1, DP = +2!
+    # Col 2: M02 (+2), M12 (+5), M22 (+8) while host reads OUT1
+    a.op(src=SRC_RAM, dst=DST_K, dpl=DPL_INC)                            # K = M02 (+2), DP = +3
+    a.op(src=SRC_TR, dst=DST_L, dpl=DPL_INC)                             # L = X, DP = +4
+    a.op(alu=ALU_XOR, acc=ACC_A, p=P_IDB, src=SRC_A, dpl=DPL_INC)        # A = 0, DP = +5
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_M, src=SRC_RAM, dst=DST_K, dpl=DPL_INC)  # A = M02*X, K = M12 (+5), DP = +6
+    a.op(src=SRC_TRB, dst=DST_L, dpl=DPL_INC)                            # L = Y, DP = +7
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M, dpl=DPL_INC)                     # A += M12*Y, DP = +8
+    a.mov(DST_K, SRC_RAM)                                                # K = M22 (+8)
+    a.mov(DST_L, SRC_B)                                                  # L = Z
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M)                                  # A += M22*Z
+    a.label("obj_w4"); a.jqm("obj_w4")
+    a.mov(DST_DR, SRC_A)                                                 # DR = OUT2, RQM=1
+    a.label("obj_w5"); a.jqm("obj_w5")
     a.jmp("cmd_loop")
 
+    # Enter with DP = R_MAT_A/B/C, RQM=1 already set by cmd_loop
     a.label("cmd_sub_common")
-    read_n_into(IN0, 3)
-    a.ld(DST_A, 3); st_ram(T_CNT, SRC_A)
-    a.label("sub_lp")
-    ld_ram(T_MAT, DST_DP)
-    a.op(src=SRC_RAM, dst=DST_K, dpl=DPL_INC)
-    ld_ram(IN0, DST_L); a_eq_m(); st_ram(T0, SRC_A)
-    ld_ram(T_MAT, DST_A); a.op(alu=ALU_INC, acc=ACC_A); a.mov(DST_DP, SRC_A); a.mov(DST_K, SRC_RAM)
-    ld_ram(IN1, DST_L); ld_ram(T0, DST_A); a.op(alu=ALU_ADD, acc=ACC_A, p=P_M); st_ram(T0, SRC_A)
-    ld_ram(T_MAT, DST_A); a.ld(DST_B, 2); a.op(alu=ALU_ADD, acc=ACC_A, p=P_IDB, src=SRC_B)
-    a.mov(DST_DP, SRC_A); a.mov(DST_K, SRC_RAM); a.op(alu=ALU_INC, acc=ACC_A); st_ram(T_MAT, SRC_A)
-    ld_ram(IN2, DST_L); ld_ram(T0, DST_A); a.op(alu=ALU_ADD, acc=ACC_A, p=P_M)
-    a.call("sub_write_a")
-    ld_ram(T_CNT, DST_A); a.op(alu=ALU_DEC, acc=ACC_A); a.mov(DST_RAM, SRC_A)
-    a.jnza("sub_lp")
+    a.label("sub_w0"); a.jqm("sub_w0")
+    a.mov(DST_TR, SRC_DR)                                                # TR = X, RQM=1 for Y
+    a.label("sub_w1"); a.jqm("sub_w1")
+    a.mov(DST_TRB, SRC_DR)                                               # TRB = Y, RQM=1 for Z
+    a.op(src=SRC_RAM, dst=DST_K, dpl=DPL_INC)                            # K = M00, DP = +1
+    a.mov(DST_L, SRC_TR)                                                 # L = X
+    a_zero()
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_M, src=SRC_RAM, dst=DST_K, dpl=DPL_INC)  # A = M00*X, K = M01, DP = +2
+    a.mov(DST_L, SRC_TRB)                                                # L = Y
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M, src=SRC_RAM, dst=DST_K, dpl=DPL_INC) # A += M01*Y, K = M02, DP = +3
+    a.label("sub_w2"); a.jqm("sub_w2")
+    a.mov(DST_B, SRC_DRNF)                                               # B = Z
+    a.mov(DST_L, SRC_B)                                                  # L = Z
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M, src=SRC_RAM, dst=DST_K, dpl=DPL_INC) # A += M02*Z, K = M10, DP = +4
+    a.mov(DST_DR, SRC_A)                                                 # DR = OUT0, RQM=1
+    # Precompute OUT1 while host reads OUT0 (K = M10, DP = +4):
+    a.mov(DST_L, SRC_TR)
+    a_zero()
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_M, src=SRC_RAM, dst=DST_K, dpl=DPL_INC)  # K = M11, DP = +5
+    a.mov(DST_L, SRC_TRB)
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M, src=SRC_RAM, dst=DST_K, dpl=DPL_INC) # K = M12, DP = +6
+    a.mov(DST_L, SRC_B)
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M, src=SRC_RAM, dst=DST_K, dpl=DPL_INC) # K = M20, DP = +7
+    a.label("sub_w3"); a.jqm("sub_w3")
+    a.mov(DST_DR, SRC_A)                                                 # DR = OUT1, RQM=1
+    # Precompute OUT2 while host reads OUT1 (K = M20, DP = +7):
+    a.mov(DST_L, SRC_TR)
+    a_zero()
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_M, src=SRC_RAM, dst=DST_K, dpl=DPL_INC)  # K = M21, DP = +8
+    a.mov(DST_L, SRC_TRB)
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M, src=SRC_RAM, dst=DST_K)              # K = M22
+    a.mov(DST_L, SRC_B)
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M)
+    a.label("sub_w4"); a.jqm("sub_w4")
+    a.mov(DST_DR, SRC_A)                                                 # DR = OUT2, RQM=1
+    a.label("sub_w5"); a.jqm("sub_w5")
     a.jmp("cmd_loop")
 
+    # Enter with DP = R_MAT_A/B/C (0x00, 0x10, or 0x20), RQM=1 already set by cmd_loop
     a.label("cmd_scl_common")
-    read_n_into(IN0, 3)
-    a.call("sub_t01_clr")
-    for r, inp in ((0, IN0), (3, IN1), (6, IN2)):
-        ld_ram(inp, DST_K)
-        ld_ram(T_MAT, DST_A)
-        if r:
-            a.ld(DST_B, r); a.op(alu=ALU_ADD, acc=ACC_A, p=P_IDB, src=SRC_B)
-        a.mov(DST_DP, SRC_A); a.mov(DST_L, SRC_RAM)
-        mul_kl_accum(T1, T0)
-    ld_ram(T1, DST_A); a.call("sub_write_a"); a.jmp("cmd_loop")
+    a.op(src=SRC_RAM, dst=DST_L, dpl=DPL_INC)                            # L = M[0][0], DP = +1
+    a.label("scl_w0"); a.jqm("scl_w0")
+    a.op(src=SRC_DR, dst=DST_K, dpl=DPL_INC)                             # K = X, RQM=1 for Y, DP = +2
+    a.op(alu=ALU_XOR, acc=ACC_B, p=P_IDB, src=SRC_B, dpl=DPL_INC)        # B = 0, DP = +3
+    a.op(alu=ALU_OR, acc=ACC_B, p=P_N)                                   # B = N(X*M00)
+    a_zero()
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_M, src=SRC_RAM, dst=DST_L, dpl=DPL_INC)  # A = M(X*M00), L = M[1][0], DP = +4
+    a.label("scl_w1"); a.jqm("scl_w1")
+    a.op(src=SRC_DR, dst=DST_K, dpl=DPL_INC)                             # K = Y, RQM=1 for Z, DP = +5
+    a.op(alu=ALU_ADD, acc=ACC_B, p=P_N, dpl=DPL_INC)                     # B += N(Y*M10), DP = +6
+    a.op(alu=ALU_ADC, acc=ACC_A, p=P_M, src=SRC_RAM, dst=DST_L)          # A += M(Y*M10)+C, L = M[2][0]
+    a.label("scl_w2"); a.jqm("scl_w2")
+    a.mov(DST_K, SRC_DRNF)                                               # K = Z
+    a.op(alu=ALU_ADD, acc=ACC_B, p=P_N)                                  # B += N(Z*M20)
+    a.op(alu=ALU_ADC, acc=ACC_A, p=P_M)                                  # A += M(Z*M20)+C
+    a.mov(DST_DR, SRC_A)                                                 # DR = A, RQM=1
+    a.label("scl_w3"); a.jqm("scl_w3")
+    a.jmp("cmd_loop")
+
+    # LEAF: sub_xy_sq — reads x, y (RQM=1 on entry), sets RQM=1 for z, returns (A:B) = (x^2 + y^2) << 1
+    a.label("sub_xy_sq")
+    a.label("xys_w0"); a.jqm("xys_w0")
+    a.mov(DST_K, SRC_DR)                                                 # K = x, RQM=1 for y
+    a.mov(DST_L, SRC_K)
+    a.op(alu=ALU_XOR, acc=ACC_B, p=P_IDB, src=SRC_B)
+    a.op(alu=ALU_OR, acc=ACC_B, p=P_N)
+    a_zero()
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_M)
+    a.label("xys_w1"); a.jqm("xys_w1")
+    a.mov(DST_K, SRC_DR)                                                 # K = y, RQM=1 for z
+    a.mov(DST_L, SRC_K)
+    a.op(alu=ALU_ADD, acc=ACC_B, p=P_N)
+    a.ret(alu=ALU_ADC, acc=ACC_A, p=P_M)
 
     # =======================================================================
     # Command Handlers
@@ -1153,11 +1230,11 @@ def build_program() -> tuple[list[int], list[int]]:
         start_cmd(f"cmd_att{suffix}")
         a.ld(DST_A, base); st_ram(T_MAT, SRC_A); a.jmp("cmd_att_common")
         start_cmd(f"cmd_obj{suffix}")
-        a.ld(DST_A, base); st_ram(T_MAT, SRC_A); a.jmp("cmd_obj_common")
+        a.ld(DST_DP, base); a.jmp("cmd_obj_common")
         start_cmd(f"cmd_sub{suffix}")
-        a.ld(DST_A, base); st_ram(T_MAT, SRC_A); a.jmp("cmd_sub_common")
+        a.ld(DST_DP, base); a.jmp("cmd_sub_common")
         start_cmd(f"cmd_scl{suffix}")
-        a.ld(DST_A, base); st_ram(T_MAT, SRC_A); a.jmp("cmd_scl_common")
+        a.ld(DST_DP, base); a.jmp("cmd_scl_common")
 
     # --- 0x00 Multiply / 0x20 Multiply2 (fast direct handshake) ---
     start_cmd("cmd_mul")
@@ -1195,29 +1272,45 @@ def build_program() -> tuple[list[int], list[int]]:
     start_cmd("cmd_tri")
     read_n_into(IN0, 2)
     ld_ram(IN0, DST_TR); a.ld(DST_A, OUT0); st_ram(R_T4, SRC_A); a.call("sub_sc_pair")
-    mul_ram(OUT0, IN1); a.call("sub_write_a")
-    mul_ram(OUT1, IN1); a.call("sub_write_a")
-    a.jmp("cmd_loop")
+    mul_ram(OUT0, IN1); st_ram(OUT0, SRC_A)
+    mul_ram(OUT1, IN1); st_ram(OUT1, SRC_A)
+    write_n_from(OUT0, 2); a.jmp("cmd_loop")
 
     # --- 0x08 Radius ---
     start_cmd("cmd_rad")
-    read_n_into(IN0, 3)
-    a.call("sub_sumsq")
-    write_n_from(T0, 2); a.jmp("cmd_loop")
+    a.call("sub_xy_sq")
+    a.label("rad_w2"); a.jqm("rad_w2")
+    a.mov(DST_K, SRC_DRNF)                                               # K = z
+    a.mov(DST_L, SRC_K)
+    a.op(alu=ALU_ADD, acc=ACC_B, p=P_N)
+    a.op(alu=ALU_ADC, acc=ACC_A, p=P_M)
+    a.mov(DST_DR, SRC_B)                                                 # DR = lo, RQM=1
+    a.label("rad_w3"); a.jqm("rad_w3")
+    a.mov(DST_DR, SRC_A)                                                 # DR = hi, RQM=1
+    a.label("rad_w4"); a.jqm("rad_w4")
+    a.jmp("cmd_loop")
 
-    # --- 0x18 Range / 0x38 Range2 (shared tail) ---
+    # --- 0x18 Range / 0x38 Range2 ---
     start_cmd("cmd_rng")
-    a.ld(DST_A, 0); a.jmp("rng_body")
+    a.ld(DST_TRB, 0); a.jmp("rng_body")
     start_cmd("cmd_rng2")
-    a.ld(DST_A, 1)
+    a.ld(DST_TRB, 1)
     a.label("rng_body")
-    st_ram(T2, SRC_A)
-    read_n_into(IN0, 4)
-    a.call("sub_sumsq")
-    ld_ram(IN3, DST_K); a.mov(DST_L, SRC_K)
-    mul_kl_accum(T1, T0, sub=True)
-    ld_ram(T1, DST_A); add_ram(T2)
-    a.call("sub_write_a"); a.jmp("cmd_loop")
+    a.call("sub_xy_sq")
+    a.label("rng_w2"); a.jqm("rng_w2")
+    a.mov(DST_K, SRC_DR)                                                 # K = z, RQM=1 for r
+    a.mov(DST_L, SRC_K)
+    a.op(alu=ALU_ADD, acc=ACC_B, p=P_N)
+    a.op(alu=ALU_ADC, acc=ACC_A, p=P_M)
+    a.label("rng_w3"); a.jqm("rng_w3")
+    a.mov(DST_K, SRC_DRNF)                                               # K = r
+    a.mov(DST_L, SRC_K)
+    a.op(alu=ALU_SUB, acc=ACC_B, p=P_N)
+    a.op(alu=ALU_SBB, acc=ACC_A, p=P_M)
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_IDB, src=SRC_TRB)
+    a.mov(DST_DR, SRC_A)                                                 # DR = result, RQM=1
+    a.label("rng_w4"); a.jqm("rng_w4")
+    a.jmp("cmd_loop")
 
     # --- 0x28 Distance (DSP-1B fixed) ---
     start_cmd("cmd_dist")
