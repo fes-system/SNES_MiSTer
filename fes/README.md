@@ -1,9 +1,19 @@
 # FES port
 
-This fork builds SNES for the FES DE25 against the FES MiSTer shell
-(fes-system/fes ADR 0011). Upstream: https://github.com/MiSTer-devel/SNES_MiSTer. The `master` branch mirrors
-upstream; port work is on `fes`. Port files live under `fes/`; every edit to
+This repository builds SNES for the FES DE25 against the FES MiSTer shell
+(fes-system/fes ADR 0011). Upstream: https://github.com/MiSTer-devel/SNES_MiSTer.
+Port work is on `fes`. Port files live under `fes/`; every edit to
 an upstream file is marked `FES:` with its reason.
+
+## Not a plain fork
+
+Upstream's history holds dumps of the NEC DSP programs, the CX4 table and the
+sound CPU's start-up ROM, and builds that contain them. `master` here is
+upstream's history without the DSP and CX4 files and without upstream's built
+cores (`releases/*.rbf`), and with zeros for the start-up ROM in `SMP.vhd`. It
+is rewritten by `fes/mirror.sh`: the same commits, authors and dates under new
+ids, each ending with the id of the upstream commit it came from. Commits on
+`fes` from before the rewrite end with their old id.
 
 ## Changes from upstream
 
@@ -67,11 +77,13 @@ an upstream file is marked `FES:` with its reason.
   - **DSP-2, DSP-3, DSP-4 and ST010:** FES sends the user's own file of the
     chip a cartridge has, on download index `0x80`, before the cartridge; it
     refuses a game whose file is missing. No other game needs one.
-  - `releases/` is without upstream's builds, which contain the dumps: delete
-    any that an upstream merge brings back, with `dsp11b23410_*.mif` and
-    `drom.mif`.
 - CX4 table (`rtl/chip/CX4/cx4_table.mif`): written by `fes/cx4_table.py` from
   its formulas in place of upstream's `drom.mif`, a dump of the chip's table.
+- Sound CPU start-up program (`IPLROM` in `rtl/SMP.vhd`): upstream has a dump of
+  the console's 64 bytes. Ours is written from the public description of the
+  transfer protocol, with the same entry points and the same registers and
+  memory when a game's program starts. `fes/test_sound_boot.sh` uploads
+  programs to it in simulation, the ways games do.
 - Cartridge RAM is 128 KiB, not upstream's 256 KiB: with
   upstream's DSP ROMs and the shell's frame store, 256 KiB needed 362 of the
   DE25's 358 M20K blocks. A
