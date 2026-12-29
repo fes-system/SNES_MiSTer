@@ -480,6 +480,8 @@ def build_test_suite() -> list[tuple[str, int, list[int]]]:
         ("tri_45", 0x24, [0x2000, 20000]),
         ("tri_neg", 0x04, [-0x3000, 15000]),
         ("tri_min", 0x04, [-32768, 10000]),
+        ("tri_b180p", 0x04, [0x7FFE, 10000]),
+        ("tri_b180n", 0x04, [-0x7FB6, 10000]),
         # Radius / Range / Range2 / Distance
         ("rad_345", 0x08, [300, 400, 0]),
         ("rad_3d", 0x08, [1000, -2000, 3000]),
@@ -522,6 +524,8 @@ def build_test_suite() -> list[tuple[str, int, list[int]]]:
         ("prj_smk", 0x06, [550, 480, 0]),
         ("par_clip_pos", 0x02, [0, 0, 100, 100, 256, 0x1000, 0x3E00]),
         ("par_clip_neg", 0x02, [0, 0, 100, 100, 256, 0x1000, -0x3E00]),
+        ("par_smk180", 0x02, [0, 0, 100, 100, 100, -0x7FB6, 0x0800]),
+        ("prj_smk180", 0x06, [100, -100, 50]),
         # Memory test / size
         ("mtest", 0x0F, [0]),
         ("msize", 0x2F, [0]),
