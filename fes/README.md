@@ -56,6 +56,11 @@ an upstream file is marked `FES:` with its reason.
   `dsp11b23410_*.mif` and `drom.mif`.
 - CX4 table (`rtl/chip/CX4/cx4_table.mif`): written by `fes/cx4_table.py` from
   its formulas in place of upstream's `drom.mif`, a dump of the chip's table.
+- Sound CPU start-up program (`IPLROM` in `rtl/SMP.vhd`): upstream has a dump of
+  the console's 64 bytes. Ours is written from the public description of the
+  transfer protocol, with the same entry points and the same registers and
+  memory when a game's program starts. `fes/test_sound_boot.sh` uploads
+  programs to it in simulation, the ways games do.
 - Cartridge RAM is 128 KiB, not upstream's 256 KiB: with
   upstream's DSP ROMs and the shell's frame store, 256 KiB needed 362 of the
   DE25's 358 M20K blocks. A

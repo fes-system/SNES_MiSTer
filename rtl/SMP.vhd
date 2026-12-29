@@ -73,71 +73,46 @@ architecture rtl of SMP is
 	signal T0_CNT, T1_CNT, T2_CNT : unsigned(7 downto 0);
 		
 	type IplRom_t is array(0 to 63) of std_logic_vector(7 downto 0);
+	-- Start-up program of the sound CPU, seen at FFC0-FFFF until the game turns
+	-- it off. Written for FES from the public description of the transfer
+	-- protocol (https://snes.nesdev.org/wiki/Booting_the_SPC700); it is not the
+	-- console's own ROM. Games may jump back to FFC0 or FFC9. A started program
+	-- finds A, X and Y = 0, SP = EF, 01-EF cleared except the load address in
+	-- 00/01, as on the console. fes/sound_boot_tb.vhd tests it.
 	constant  IPLROM: IplRom_t := (
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00",
-	x"00"
+	x"E8", x"00",         -- FFC0        mov   a, #0
+	x"CD", x"EF",         -- FFC2        mov   x, #$EF
+	x"BD",                -- FFC4        mov   sp, x
+	x"C6",                -- FFC5 clear: mov   (x), a
+	x"1D",                -- FFC6        dec   x
+	x"D0", x"FC",         -- FFC7        bne   clear
+	x"8F", x"AA", x"F4",  -- FFC9        mov   $F4, #$AA      ; ready
+	x"8F", x"BB", x"F5",  -- FFCC        mov   $F5, #$BB
+	x"78", x"CC", x"F4",  -- FFCF first: cmp   $F4, #$CC      ; wait for the first command
+	x"D0", x"FB",         -- FFD2        bne   first
+	x"BA", x"F6",         -- FFD4 cmd:   movw  ya, $F6        ; address
+	x"DA", x"00",         -- FFD6        movw  $00, ya
+	x"BA", x"F4",         -- FFD8        movw  ya, $F4        ; a = command number, y = 0 to start
+	x"C4", x"F4",         -- FFDA        mov   $F4, a         ; acknowledge
+	x"DD",                -- FFDC        mov   a, y
+	x"F0", x"19",         -- FFDD        beq   start
+	x"EB", x"F4",         -- FFDF zero:  mov   y, $F4         ; the first byte has index 0
+	x"D0", x"FC",         -- FFE1        bne   zero
+	x"7E", x"F4",         -- FFE3 next:  cmp   y, $F4
+	x"D0", x"0D",         -- FFE5        bne   other
+	x"E4", x"F5",         -- FFE7        mov   a, $F5
+	x"CB", x"F4",         -- FFE9        mov   $F4, y         ; acknowledge the byte
+	x"D7", x"00",         -- FFEB        mov   [$00]+y, a
+	x"FC",                -- FFED        inc   y
+	x"D0", x"F3",         -- FFEE        bne   next
+	x"AB", x"01",         -- FFF0        inc   $01            ; next page
+	x"2F", x"EF",         -- FFF2        bra   next
+	x"10", x"ED",         -- FFF4 other: bpl   next           ; still the previous byte
+	x"2F", x"DC",         -- FFF6        bra   cmd            ; a number ahead ends the block
+	x"5D",                -- FFF8 start: mov   x, a           ; 0: a game may come back with any x
+	x"1F", x"00", x"00",  -- FFF9        jmp   [!$0000+x]
+	x"00", x"00",         -- FFFC
+	x"C0", x"FF"          -- FFFE        reset vector
 	);
 	
 	signal SMP_REG_DAT : std_logic_vector(143 downto 0);
