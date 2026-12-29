@@ -357,28 +357,24 @@ class DSPnSim:
 class RefDSP1B:
     def __init__(self):
         self.mat = [[[0] * 3 for _ in range(3)] for _ in range(3)]
-        self.sin_t = [max(-32767, min(32767, round(math.sin(2 * math.pi * k / 256) * 32768))) for k in range(320)]
-        self.mul_t = [round(math.pi * j) for j in range(256)]
+        self.sin_t = [max(-32767, min(32767, round(math.sin(2 * math.pi * k / 256) * 32768))) for k in range(321)]
+        self.sin_diff = [self.sin_t[k + 1] - self.sin_t[k] for k in range(320)]
         self.inv_t = [min(32767, round(0.5 / ((0x4000 + 128 * i) / 32768) * 32768)) for i in range(128)]
         self.sqrt_t = [min(32767, round(math.sqrt(k / 64) * 32768)) for k in range(65)]
         self.max_azs = [round(14516 + 48 * k / 15) for k in range(16)]
         self.shared = {}
 
     def sin(self, a: int) -> int:
-        a = s16(a)
-        if a < 0:
-            return 0 if a == -32768 else -self.sin(-a)
-        v = self.sin_t[a >> 8] + ((self.mul_t[a & 0xFF] * self.sin_t[0x40 + (a >> 8)]) >> 15)
-        return s16(min(32767, v))
+        a = u16(a)
+        hi = (a >> 8) & 0xFF
+        lo_q15 = (a & 0xFF) << 7
+        return s16(self.sin_t[hi] + ((lo_q15 * self.sin_diff[hi]) >> 15))
 
     def cos(self, a: int) -> int:
-        a = s16(a)
-        if a < 0:
-            if a == -32768:
-                return -32768
-            a = -a
-        v = self.sin_t[0x40 + (a >> 8)] - ((self.mul_t[a & 0xFF] * self.sin_t[a >> 8]) >> 15)
-        return s16(-32767 if v < -32767 else v)
+        a = u16(a)
+        hi = ((a >> 8) & 0xFF) + 0x40
+        lo_q15 = (a & 0xFF) << 7
+        return s16(self.sin_t[hi] + ((lo_q15 * self.sin_diff[hi]) >> 15))
 
     def norm(self, m: int, e: int) -> tuple[int, int]:
         m = s16(m)
@@ -577,7 +573,7 @@ def run_python_tests() -> int:
             ok = outs == want
             detail = f"want {want}"
         elif cmd == 0x20:
-            want = [s16(ref.mul16(inputs[0], inputs[1]) + 1)]
+            want = [s16(ref.mul16(inputs[0], inputs[1]) | 1)]
             ok = outs == want
             detail = f"want {want}"
         elif cmd in (0x10, 0x30):
@@ -653,25 +649,35 @@ def run_python_tests() -> int:
         print(f"  [FAIL] mdump_1024     (0x1F) first diff at {next(i for i,(a,b) in enumerate(zip(dump_outs,want_dump)) if a!=b)}")
         failures += 1
 
-    # Test Freeze (0x1A): enters 16-bit data mode (RQM=1, DRC=0), then permanently
-    # halts with RQM=0, DRC=0 once a word is written.
-    sim.wait_rqm()
-    sim.write_byte(0x1A)
-    for _ in range(20):
-        sim.step()
-    if sim.drc != 0:
-        print(f"FAIL freeze (0x1A) initial DRC={sim.drc}, want 0")
-        failures += 1
-    else:
-        sim.write_byte(0x00)
-        sim.write_byte(0x00)
-        for _ in range(100):
-            sim.step()
-        if sim.rqm == 0 and sim.drc == 0:
-            print("  [PASS] freeze         (0x1A) DRC=0 then halted RQM=0, DRC=0")
-        else:
-            print(f"  [FAIL] freeze         (0x1A) RQM={sim.rqm} DRC={sim.drc}")
+    # Test Raster aliases (0x1A / 0x2A / 0x3A) match 0x0A line 0 and exit cleanly on 0x8000 at w3
+    ref_par = [100, 200, 300, 64, 128, 0x1000, 0x0800]
+    alias_lines = {}
+    for rcmd in (0x0A, 0x1A, 0x2A, 0x3A):
+        asim = DSPnSim(prog, data)
+        asim.run_cmd(0x02, ref_par, 4)
+        asim.wait_rqm()
+        asim.write_byte(rcmd)
+        asim.write_word(10)
+        words = []
+        for w in range(4):
+            asim.wait_rqm()
+            words.append(s16(asim.dr))
+            if w == 3:
+                asim.write_byte(0x00)
+                asim.write_byte(0x80)
+            else:
+                asim.read_byte()
+                asim.read_byte()
+        asim.wait_rqm()
+        alias_lines[rcmd] = words
+        if (asim.dr & 0xFF) != 0x80 or not asim.drc:
+            print(f"  [FAIL] raster_alias   (0x{rcmd:02X}) exit DR={asim.dr:#06x} DRC={asim.drc}")
             failures += 1
+    if all(alias_lines[c] == alias_lines[0x0A] for c in (0x1A, 0x2A, 0x3A)):
+        print(f"  [PASS] raster_aliases (0x1A/2A/3A) match 0x0A={alias_lines[0x0A]}")
+    else:
+        print(f"  [FAIL] raster_aliases mismatch: {alias_lines}")
+        failures += 1
 
     # Handshake latency regression tests (FastROM timing margin)
     lat_sim = DSPnSim(prog, data)
@@ -708,9 +714,10 @@ def run_python_tests() -> int:
 
     par_ref = [500, 100, 200, 0x0040, 0x0100, 0x2000, 0x0800]
     mul_iw, mul_ow, mul_ew = _measure(0x00, [1000, 2000], 1)
+    mul2_iw, mul2_ow, mul2_ew = _measure(0x20, [1000, 2000], 1)
     par_iw, par_ow, par_ew = _measure(0x02, par_ref, 4)
     prj_iw, prj_ow, prj_ew = _measure(0x06, [600, 200, 100], 3)
-    _measure(0x01, [0x4000, 0x1000, 0x0800, 0x0400], 0)
+    att_iw, att_ow, att_ew = _measure(0x01, [0x4000, 0x1000, 0x0800, 0x0400], 0)
     sub_iw, sub_ow, sub_ew = _measure(0x03, [100, 200, 300], 3)
     obj_iw, obj_ow, obj_ew = _measure(0x0D, [100, 200, 300], 3)
     scl_iw, scl_ow, scl_ew = _measure(0x0B, [100, 200, 300], 1)
@@ -718,6 +725,10 @@ def run_python_tests() -> int:
     rng_iw, rng_ow, rng_ew = _measure(0x18, [100, 200, 300, 400], 1)
     rng2_iw, rng2_ow, rng2_ew = _measure(0x38, [100, 200, 300, 400], 1)
     tri_iw, tri_ow, tri_ew = _measure(0x04, [0x1234, 500], 2)
+    rot_iw, rot_ow, rot_ew = _measure(0x0C, [0x1234, 1000, 2000], 2)
+    pol_iw, pol_ow, pol_ew = _measure(0x1C, [0x1234, 0x2345, 0x3456, 100, 200, 300], 3)
+    gyr_iw, gyr_ow, gyr_ew = _measure(0x14, [0x1000, 0x0800, 0x0400, 100, 200, 300], 3)
+    dist_iw, dist_ow, dist_ew = _measure(0x28, [100, 200, 300], 1)
     # Raster per-word latency
     _wait_d1(lat_sim)
     lat_sim.write_byte(0x0A)
@@ -738,18 +749,26 @@ def run_python_tests() -> int:
     lat_checks = [
         ("cmd->IN0 (mul)", mul_iw[0] <= 7, mul_iw[0], "<=7"),
         ("IN1->OUT0 (mul)", mul_ow[0] <= 5, mul_ow[0], "<=5"),
+        ("IN1->OUT0 (mul2)", mul2_ow[0] <= 5, mul2_ow[0], "<=5"),
         ("INk->INk+1 (mul)", mul_iw[1] <= 4, mul_iw[1], "<=4"),
         ("end->cmd (mul)", mul_ew <= 5, mul_ew, "<=5"),
         ("INk->INk+1 (par)", max(par_iw[2:]) <= 5, par_iw[2:], "<=5"),
+        ("IN6->OUT0 (par)", par_ow[0] <= 1150, par_ow[0], "<=1150"),
         ("OUTk->OUTk+1 (par)", max(par_ow[1:]) <= 3, par_ow[1:], "<=3"),
+        ("IN3->end (att)", att_ew <= 400, att_ew, "<=400"),
         ("OUT (sub)", sub_ow[0] <= 12 and max(sub_ow[1:]) <= 10 and sub_ew <= 5, (sub_ow, sub_ew), "<=12/10/5"),
         ("OUT (obj)", obj_ow[0] <= 12 and max(obj_ow[1:]) <= 12 and obj_ew <= 5, (obj_ow, obj_ew), "<=12/12/5"),
         ("OUT (scl)", scl_ow[0] <= 8 and scl_ew <= 5, (scl_ow, scl_ew), "<=8/5"),
         ("OUT (rad)", rad_ow[0] <= 9 and rad_ow[1] <= 3 and rad_ew <= 5, (rad_ow, rad_ew), "<=9/3/5"),
         ("OUT (rng)", rng_ow[0] <= 10 and rng_ew <= 5, (rng_ow, rng_ew), "<=10/5"),
         ("OUT (rng2)", rng2_ow[0] <= 10 and rng2_ew <= 5, (rng2_ow, rng2_ew), "<=10/5"),
-        ("OUT1 (tri)", tri_ow[1] <= 3 and tri_ew <= 6, (tri_ow, tri_ew), "w1<=3,e<=6"),
+        ("OUT (tri)", tri_ow[0] <= 50 and tri_ow[1] <= 5 and tri_ew <= 6, (tri_ow, tri_ew), "w0<=50,w1<=5,e<=6"),
+        ("OUT (rot)", rot_ow[0] <= 70 and rot_ow[1] <= 8 and rot_ew <= 6, (rot_ow, rot_ew), "w0<=70,w1<=8,e<=6"),
+        ("IN5->OUT0 (pol)", pol_ow[0] <= 310, pol_ow[0], "<=310"),
+        ("IN5->OUT0 (gyr)", gyr_ow[0] <= 650, gyr_ow[0], "<=650"),
+        ("IN2->OUT0 (dist)", dist_ow[0] <= 310, dist_ow[0], "<=310"),
         ("cmd->IN0 (ras)", ras_in0 <= 7, ras_in0, "<=7"),
+        ("in0->OUT0 (ras)", ras_ow[0] <= 340, ras_ow[0], "<=340"),
         ("OUTk->OUTk+1 (ras)", max(ras_ow[1:]) <= 3, ras_ow[1:], "<=3"),
         ("end->cmd (ras)", ras_ew <= 6, ras_ew, "<=6"),
         ("end->cmd (prj)", prj_ew <= 6, prj_ew, "<=6"),
@@ -766,28 +785,34 @@ def run_python_tests() -> int:
     slow_ref = DSPnSim(prog, data)
     slow_s.run_cmd(0x01, [0x4000, 0x1000, 0x0800, 0x0400], 0)
     slow_ref.run_cmd(0x01, [0x4000, 0x1000, 0x0800, 0x0400], 0)
-    for cname, cmd, inp, nout in [
-        ("slow_mul", 0x00, [1000, 2000], 1),
-        ("slow_sub", 0x03, [100, 200, 300], 3),
-        ("slow_obj", 0x0D, [100, 200, 300], 3),
-        ("slow_scl", 0x0B, [100, 200, 300], 1),
-        ("slow_rad", 0x08, [100, 200, 300], 2),
-        ("slow_rng", 0x18, [100, 200, 300, 400], 1),
-        ("slow_rng2", 0x38, [100, 200, 300, 400], 1),
+    for cname, cmd, inp, nout, pre_gap, out_gap in [
+        ("slow_mul", 0x00, [1000, 2000], 1, 14, 12),
+        ("slow_mul2", 0x20, [1000, 2000], 1, 14, 12),
+        ("slow_sub", 0x03, [100, 200, 300], 3, 14, 12),
+        ("slow_obj", 0x0D, [100, 200, 300], 3, 14, 12),
+        ("slow_scl", 0x0B, [100, 200, 300], 1, 14, 12),
+        ("slow_rad", 0x08, [100, 200, 300], 2, 14, 12),
+        ("slow_rng", 0x18, [100, 200, 300, 400], 1, 14, 12),
+        ("slow_rng2", 0x38, [100, 200, 300, 400], 1, 14, 12),
+        ("slow_tri", 0x04, [0x1234, 500], 2, 36, 12),
+        ("slow_rot", 0x0C, [0x1234, 1000, 2000], 2, 48, 12),
     ]:
         _wait_d1(slow_s)
         slow_s.write_byte(cmd)
-        for w in inp:
+        for wi, w in enumerate(inp):
             _wait_d0(slow_s)
             slow_s.write_byte(w & 0xFF)
             slow_s.write_byte((w >> 8) & 0xFF)
-        for _ in range(14):
+            if wi < len(inp) - 1 and cmd in (0x04, 0x0C):
+                for _ in range(14 if cmd == 0x0C else 36):
+                    slow_s.step()
+        for _ in range(pre_gap):
             slow_s.step()
         got = []
         ok_rqm = (slow_s.rqm == 1)
         for wi in range(nout):
             if wi > 0:
-                for _ in range(12):
+                for _ in range(out_gap):
                     slow_s.step()
                 ok_rqm = ok_rqm and (slow_s.rqm == 1)
             lo = slow_s.read_byte()

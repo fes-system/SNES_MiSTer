@@ -399,10 +399,10 @@ D_CMD_TBL = 0x000       # 64 words
 D_POW2_R = 0x040        # 16 words: 1<<(15-e) for e=1..15 (0->0x7FFF)
 D_MAX_AZS = 0x050       # 16 words: horizon zenith clip angles
 D_CONST = 0x060         # 16 words: analytical constants
-D_SIN_TBL = 0x080       # 320 words (0x080..0x1BF): sin(2*pi*k/256), k=0..319
-D_SLOPE_TBL = 0x1C0     # 256 words (0x1C0..0x2BF): round(pi*j), j=0..255
-D_INV_GUESS = 0x2C0     # 128 words (0x2C0..0x33F): 0.5 / x
-D_SQRT_TBL = 0x340      # 65 words (0x340..0x380): sqrt(k/64)
+D_SIN_TBL = 0x080       # 321 words (0x080..0x1C0): sin(2*pi*k/256), k=0..320
+D_SIN_DIFF = 0x1C1      # 320 words (0x1C1..0x300): sin_tbl[k+1] - sin_tbl[k]
+D_INV_GUESS = 0x301     # 128 words (0x301..0x380): 0.5 / x
+D_SQRT_TBL = 0x381      # 65 words (0x381..0x3C1): sqrt(k/64)
 
 DC_TAN_C1 = D_CONST + 0
 DC_TAN_C3 = D_CONST + 1
@@ -441,14 +441,18 @@ def build_data_rom(cmd_addrs: list[int]) -> list[int]:
     rom[DC_SEC_C2] = u16(round((q ** 2 / 2.0) * 32768.0))
     rom[DC_SEC_C4] = u16(round((5.0 * q ** 4 / 24.0) * 32768.0))
 
-    # Sine table: sin(2*pi*k/256) * 32768 for k = 0..319
-    for k in range(320):
-        v = round(math.sin(2.0 * math.pi * k / 256.0) * 32768.0)
-        rom[D_SIN_TBL + k] = u16(s16_clamp(v, -32767, 32767))
+    # Sine table: sin(2*pi*k/256) * 32768 for k = 0..320
+    sin_tbl = [
+        s16_clamp(round(math.sin(2.0 * math.pi * k / 256.0) * 32768.0), -32767, 32767)
+        for k in range(321)
+    ]
+    for k in range(321):
+        rom[D_SIN_TBL + k] = u16(sin_tbl[k])
 
-    # Linear interpolation slope table: round(pi * j) for j = 0..255
-    for j in range(256):
-        rom[D_SLOPE_TBL + j] = u16(round(math.pi * j))
+    # Forward differences for branch-free convex linear interpolation:
+    # sin_tbl[k] + (((lo << 7) * sin_diff[k]) >> 15) never overflows 16 bits.
+    for k in range(320):
+        rom[D_SIN_DIFF + k] = u16(sin_tbl[k + 1] - sin_tbl[k])
 
     # Reciprocal initial guess for Newton-Raphson (midpoint-centered): y0 ≈ 0.5 / x for x in [0.5, 1.0)
     for i in range(128):
@@ -605,64 +609,44 @@ def build_program() -> tuple[list[int], list[int]]:
     a.ret()
 
     # =======================================================================
-    # LEAF: sub_sin / sub_cos  (TR = angle -> A = sin/cos(angle))
-    # Shared interpolation core: S_SC2 = 0 (sin) or 1 (cos).
+    # LEAF: sub_sincos  (TR = angle -> A = sin(angle), B = cos(angle))
+    # Branch-free convex linear interpolation (~27 cycles, preserves RAM/DP).
     # =======================================================================
-    a.label("sub_sin")
-    a_zero(); st_ram(S_SC2, SRC_A); a.jmp("trig_entry")
-    a.label("sub_cos")
-    a.ld(DST_A, 1); st_ram(S_SC2, SRC_A)
-    a.label("trig_entry")
-    a.ld(DST_TRB, 0)
-    a.mov(DST_A, SRC_TR)
-    a.op(alu=ALU_OR, acc=ACC_A, p=P_IDB, src=SRC_A)
-    a.jnsa0("trig_pos")
-    a.ld(DST_B, 0x8000); a.op(alu=ALU_XOR, acc=ACC_B, p=P_IDB, src=SRC_A)
-    a.jnzb("trig_nok")
-    ld_ram(S_SC2, DST_B); a.op(alu=ALU_OR, acc=ACC_B, p=P_IDB, src=SRC_B)
-    a.jnzb("trig_c8000"); a_zero(); a.ret()
-    a.label("trig_c8000"); a.ld(DST_A, 0x8000); a.ret()
-    a.label("trig_nok")
-    neg_a(); a.mov(DST_TR, SRC_A); a.ld(DST_TRB, 1)
-    a.label("trig_pos")
-    a.mov(DST_K, SRC_TR); a.ld(DST_L, 0x0080); a_eq_m(); st_ram(S_SC0, SRC_A)
-    a.mov(DST_A, SRC_TR); a.ld(DST_B, 0x00FF); a.op(alu=ALU_AND, acc=ACC_A, p=P_IDB, src=SRC_B)
-    a.ld(DST_B, D_SLOPE_TBL); a.op(alu=ALU_ADD, acc=ACC_A, p=P_IDB, src=SRC_B)
-    a.mov(DST_RP, SRC_A); ld_ram(S_SC2, DST_B); a.mov(DST_K, SRC_ROM)
-    # Lookup base_off = sin: D_SIN_TBL, cos: D_SIN_TBL + 0x40
-    # Lookup diff_off = sin: D_SIN_TBL + 0x40, cos: D_SIN_TBL
-    a.op(alu=ALU_OR, acc=ACC_B, p=P_IDB, src=SRC_B)
-    a.jnzb("trig_cos_o")
-    a.ld(DST_B, D_SIN_TBL + 0x40); st_ram(S_SC1, SRC_B)
-    a.ld(DST_B, D_SIN_TBL); a.jmp("trig_lu")
-    a.label("trig_cos_o")
-    a.ld(DST_B, D_SIN_TBL); st_ram(S_SC1, SRC_B)
-    a.ld(DST_B, D_SIN_TBL + 0x40)
-    a.label("trig_lu")
-    # Save base_off in S_SC3, lookup diff = ROM[diff_off + hi]
-    st_ram(S_SC3, SRC_B)
-    ld_ram(S_SC0, DST_A); add_ram(S_SC1); a.mov(DST_RP, SRC_A)
-    ld_ram(S_SC0, DST_A); a.mov(DST_L, SRC_ROM)     # fills RP latency slot!
-    # A = hi, M = slope[lo] * diff >> 15; lookup base = ROM[base_off + hi]
-    add_ram(S_SC3); a.mov(DST_RP, SRC_A)
-    a_eq_m(); st_ram(S_SC1, SRC_A)                  # fills RP latency slot!
-    a.mov(DST_A, SRC_ROM)                           # A = base
-    ld_ram(S_SC2, DST_B); a.op(alu=ALU_OR, acc=ACC_B, p=P_IDB, src=SRC_B)
-    a.jnzb("trig_sub")
-    add_ram(S_SC1)
-    a.jnsa0("sin_nc"); a.ld(DST_A, 0x7FFF)
-    a.label("sin_nc")
-    a.mov(DST_B, SRC_TRB); a.op(alu=ALU_OR, acc=ACC_B, p=P_IDB, src=SRC_B)
-    a.jnzb("sin_neg"); a.ret()
-    a.label("sin_neg"); neg_a(); a.ret()
-    a.label("trig_sub")
-    sub_ram(S_SC1)
-    a.jnov0a("cos_nov")
-    a.ld(DST_A, 0x8001); a.ret()
-    a.label("cos_nov")
-    a.ld(DST_B, 0x8000); a.op(alu=ALU_XOR, acc=ACC_B, p=P_IDB, src=SRC_A)
-    a.jnzb("cos_ok"); a.ld(DST_A, 0x8001)
-    a.label("cos_ok"); a.ret()
+    a.label("sub_sincos")
+    a.mov(DST_A, SRC_TR)                                    # A = angle
+    a.ld(DST_B, 0x00FF)                                     # B = 0x00FF
+    a.op(alu=ALU_AND, acc=ACC_A, p=P_IDB, src=SRC_B)        # A = lo
+    a.mov(DST_K, SRC_A)                                     # K = lo
+    a.ld(DST_L, 0x0040)                                     # L = 0x0040 -> N = lo << 7
+    a.mov(DST_A, SRC_TR)                                    # A = angle
+    a.op(alu=ALU_XCHG, acc=ACC_A)                           # A = swap(angle)
+    a.op(alu=ALU_AND, acc=ACC_A, p=P_IDB, src=SRC_B)        # A = hi (0..255)
+    a.mov(DST_TRB, SRC_A)                                   # TRB = hi
+    a.ld(DST_B, D_SIN_DIFF)                                 # B = D_SIN_DIFF
+    a.op(alu=ALU_ADD, acc=ACC_B, p=P_IDB, src=SRC_A)        # B = D_SIN_DIFF + hi
+    a.mov(DST_RP, SRC_B)                                    # RP = D_SIN_DIFF + hi
+    a.op(alu=ALU_XOR, acc=ACC_A, p=P_IDB, src=SRC_A)        # A = 0 (RP latency slot)
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_N)                      # A = lo << 7
+    a.mov(DST_K, SRC_A)                                     # K = lo << 7
+    a.mov(DST_L, SRC_ROM)                                   # L = sin_diff[hi]
+    a.ld(DST_A, D_SIN_TBL)                                  # A = D_SIN_TBL
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_IDB, src=SRC_TRB)      # A = D_SIN_TBL + hi
+    a.mov(DST_RP, SRC_A)                                    # RP = D_SIN_TBL + hi
+    a.op(alu=ALU_XOR, acc=ACC_A, p=P_IDB, src=SRC_A)        # A = 0 (RP latency slot)
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_M)                      # A = (lo_q15 * sin_diff[hi]) >> 15
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_IDB, src=SRC_ROM)      # A = sin(angle)
+    a.mov(DST_TR, SRC_A)                                    # TR = sin(angle)
+    a.ld(DST_A, D_SIN_DIFF + 0x40)                          # A = D_SIN_DIFF + 64
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_IDB, src=SRC_TRB)      # A = D_SIN_DIFF + 64 + hi
+    a.mov(DST_RP, SRC_A)                                    # RP = D_SIN_DIFF + 64 + hi
+    a.ld(DST_B, D_SIN_TBL + 0x40)                           # B = D_SIN_TBL + 64 (RP latency slot)
+    a.mov(DST_L, SRC_ROM)                                   # L = cos_diff[hi]
+    a.op(alu=ALU_ADD, acc=ACC_B, p=P_IDB, src=SRC_TRB)      # B = D_SIN_TBL + 64 + hi
+    a.mov(DST_RP, SRC_B)                                    # RP = D_SIN_TBL + 64 + hi
+    a.op(alu=ALU_XOR, acc=ACC_B, p=P_IDB, src=SRC_B)        # B = 0 (RP latency slot)
+    a.op(alu=ALU_OR, acc=ACC_B, p=P_M)                      # B = (lo_q15 * cos_diff[hi]) >> 15
+    a.op(alu=ALU_ADD, acc=ACC_B, p=P_IDB, src=SRC_ROM)      # B = cos(angle)
+    a.ret(src=SRC_TR, dst=DST_A)                            # A = sin(angle), B = cos(angle)
 
     # =======================================================================
     # LEAF: sub_shift_r (A = K >> B for 0 <= B <= 15)
@@ -726,6 +710,17 @@ def build_program() -> tuple[list[int], list[int]]:
     a.mov(DST_A, SRC_TR); a.op(alu=ALU_XCHG, acc=ACC_A)
     a.ld(DST_B, 0xFF00); a.op(alu=ALU_AND, acc=ACC_A, p=P_IDB, src=SRC_B)
     a.ld(DST_TRB, 8)
+    # 4-bit fast-skip when top 5 bits match (cuts remaining 1-bit loop max from 7 to 3)
+    a.label("n16_sk4")
+    a.mov(DST_TR, SRC_A)
+    a.ld(DST_B, 0xF800); a.op(alu=ALU_AND, acc=ACC_B, p=P_IDB, src=SRC_A)
+    a.jzb("n16_s4")
+    a.ld(DST_A, 0xF800); a.op(alu=ALU_XOR, acc=ACC_B, p=P_IDB, src=SRC_A)
+    a.mov(DST_A, SRC_TR); a.jnzb("n16_lp")
+    a.label("n16_s4")
+    a.mov(DST_A, SRC_TR); a.op(alu=ALU_SHL4, acc=ACC_A)
+    a.ld(DST_B, 0xFFF0); a.op(alu=ALU_AND, acc=ACC_A, p=P_IDB, src=SRC_B)
+    a.mov(DST_B, SRC_TRB); a.ld(DST_TR, 4); a.op(alu=ALU_ADD, acc=ACC_B, p=P_IDB, src=SRC_TR); a.mov(DST_TRB, SRC_B)
     a.label("n16_lp")
     a.mov(DST_B, SRC_A)
     a.op(alu=ALU_OR, acc=ACC_A, p=P_IDB, src=SRC_A)
@@ -761,11 +756,28 @@ def build_program() -> tuple[list[int], list[int]]:
     ld_ram(TMP_C1, DST_B); a_zero(); a.op(alu=ALU_SHL1, acc=ACC_B)
     ld_ram(TMP_C, DST_A); a.op(alu=ALU_SHL1, acc=ACC_A)
     a.ld(DST_TRB, 0)
-    a.op(alu=ALU_OR, acc=ACC_A, p=P_IDB, src=SRC_A); a.jnza("n32_lp")
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_IDB, src=SRC_A); a.jnza("n32_sk8")
     ld_ram(S_SC1, DST_B); a.op(alu=ALU_OR, acc=ACC_B, p=P_IDB, src=SRC_B); a.jzb("n32_z")
-    a.mov(DST_A, SRC_B); a.ld(DST_B, 0); st_ram(S_SC1, SRC_B); a.ld(DST_TRB, 15); a.jmp("n32_lp")
+    a.mov(DST_A, SRC_B); a.ld(DST_B, 0); st_ram(S_SC1, SRC_B); a.ld(DST_TRB, 15); a.jmp("n32_sk8")
     a.label("n32_z")
     st_ram(TMP_C, SRC_A); a.ld(DST_A, 30); st_ram(TMP_E, SRC_A); a.ret()
+    # 8-bit fast-skip loop: while TRB <= 22 and top 9 bits of A all match
+    a.label("n32_sk8")
+    a.ld(DST_B, 22); a.op(alu=ALU_SUB, acc=ACC_B, p=P_IDB, src=SRC_TRB); a.jsb0("n32_lp")
+    a.mov(DST_TR, SRC_A)
+    a.ld(DST_B, 0xFF80); a.op(alu=ALU_AND, acc=ACC_B, p=P_IDB, src=SRC_A); a.jzb("n32_do8")
+    a.ld(DST_A, 0xFF80); a.op(alu=ALU_XOR, acc=ACC_B, p=P_IDB, src=SRC_A)
+    a.mov(DST_A, SRC_TR); a.jnzb("n32_lp")
+    a.label("n32_do8")
+    a.mov(DST_A, SRC_TR); a.op(alu=ALU_XCHG, acc=ACC_A)
+    a.ld(DST_B, 0xFF00); a.op(alu=ALU_AND, acc=ACC_A, p=P_IDB, src=SRC_B)
+    ld_ram(S_SC1, DST_K); a.ld(DST_L, 0x0100)
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_M)                     # A = (hi<<8) | (lo15>>7)
+    a.mov(DST_B, SRC_K); a.op(alu=ALU_XCHG, acc=ACC_B)
+    a.ld(DST_K, 0x7F00); a.op(alu=ALU_AND, acc=ACC_B, p=P_IDB, src=SRC_K)
+    st_ram(S_SC1, SRC_B)                                   # S_SC1 = (lo15<<8) & 0x7F00
+    a.mov(DST_B, SRC_TRB); a.ld(DST_K, 8); a.op(alu=ALU_ADD, acc=ACC_B, p=P_IDB, src=SRC_K); a.mov(DST_TRB, SRC_B)
+    a.jmp("n32_sk8")
     a.label("n32_lp")
     a.ld(DST_B, 30); a.op(alu=ALU_SUB, acc=ACC_B, p=P_IDB, src=SRC_TRB); a.jzb("n32_done")
     a.mov(DST_B, SRC_A); a.op(alu=ALU_OR, acc=ACC_A, p=P_IDB, src=SRC_A)
@@ -934,12 +946,15 @@ def build_program() -> tuple[list[int], list[int]]:
     # Wait: called from depth 0 (cmd_par, cmd_gyr, cmd_tri) -> depth 2 max!
     # Saves ~40 words across cmd_par, cmd_gyr, cmd_tri!
     # =======================================================================
+    # =======================================================================
+    # DEPTH-1: sub_sc_pair (TR = angle, R_T4 = sin_ram_addr, writes cos at +1)
+    # =======================================================================
     a.label("sub_sc_pair")
-    st_ram(R_T5, SRC_TR)
-    a.call("sub_sin"); a.mov(DST_TR, SRC_A)
+    a.call("sub_sincos")
+    a.mov(DST_TR, SRC_A)
     ld_ram(R_T4, DST_DP); a.mov(DST_RAM, SRC_TR)
-    ld_ram(R_T5, DST_TR); a.call("sub_cos"); a.mov(DST_TR, SRC_A)
-    ld_ram(R_T4, DST_A); a.op(alu=ALU_INC, acc=ACC_A); a.mov(DST_DP, SRC_A); a.mov(DST_RAM, SRC_TR)
+    a.op(dpl=DPL_INC)
+    a.mov(DST_RAM, SRC_B)
     a.ret()
 
     # =======================================================================
@@ -968,8 +983,7 @@ def build_program() -> tuple[list[int], list[int]]:
     a.label("sub_attitude")
     ld_ram(IN0, DST_A); a.op(alu=ALU_SHR1, acc=ACC_A); a.mov(DST_RAM, SRC_A)
     for ang, s_d, c_d in ((IN1, S_RZ, C_RZ), (IN2, S_RY, C_RY), (IN3, S_RX, C_RX)):
-        ld_ram(ang, DST_TR); a.call("sub_sin"); st_ram(s_d, SRC_A)
-        ld_ram(ang, DST_TR); a.call("sub_cos"); st_ram(c_d, SRC_A)
+        ld_ram(ang, DST_TR); a.call("sub_sincos"); st_ram(s_d, SRC_A); st_ram(c_d, SRC_B)
     mul_ram(IN0, C_RZ); st_ram(R_T0, SRC_A)
     mul_ram(IN0, S_RZ); st_ram(R_T1, SRC_A)
     mul_ram(IN0, C_RX); st_ram(R_T2, SRC_A)
@@ -1007,9 +1021,8 @@ def build_program() -> tuple[list[int], list[int]]:
     # =======================================================================
     # =======================================================================
     a.label("sub_rot2d_step")
-    st_ram(R_T4, SRC_TR)
-    a.call("sub_sin"); st_ram(R_T5, SRC_A)
-    ld_ram(R_T4, DST_TR); a.call("sub_cos"); st_ram(R_T6, SRC_A)
+    a.call("sub_sincos"); st_ram(R_T5, SRC_A); st_ram(R_T6, SRC_B)
+    a.label("sub_rot_sc")
     mul_ram(R_T1, R_T5); st_ram(T0, SRC_A)
     mul_add_ram(R_T0, R_T6, T0); st_ram(R_T2, SRC_A)
     mul_ram(R_T1, R_T6); st_ram(T0, SRC_A)
@@ -1254,7 +1267,7 @@ def build_program() -> tuple[list[int], list[int]]:
     a.label("mul2_w1"); a.jqm("mul2_w1")
     a.mov(DST_L, SRC_DRNF)
     a.ld(DST_A, 1)
-    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M)
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_M)
     a.mov(DST_DR, SRC_A)
     a.label("mul2_w2"); a.jqm("mul2_w2")
     a.jmp("cmd_loop")
@@ -1268,13 +1281,24 @@ def build_program() -> tuple[list[int], list[int]]:
     # In `sub_attitude`: remove the `sub_sc_pair` call note — we can't call sub_sc_pair
     # from depth 1, so keep calling sub_sin/sub_cos directly.
     # Instead, in `cmd_par`, `cmd_prj`, `cmd_gyr`, `cmd_tri`, save words using `sub_sc_pair` & `sub_nd_t1`!
-    # --- 0x04 / 0x24 Triangle ---
+    # --- 0x04 / 0x24 Triangle (zero-race pipelined: compute sincos while host sends r) ---
     start_cmd("cmd_tri")
-    read_n_into(IN0, 2)
-    ld_ram(IN0, DST_TR); a.ld(DST_A, OUT0); st_ram(R_T4, SRC_A); a.call("sub_sc_pair")
-    mul_ram(OUT0, IN1); st_ram(OUT0, SRC_A)
-    mul_ram(OUT1, IN1); st_ram(OUT1, SRC_A)
-    write_n_from(OUT0, 2); a.jmp("cmd_loop")
+    a.label("tri_w0"); a.jqm("tri_w0")
+    a.mov(DST_TR, SRC_DR)        # TR = angle, sets RQM=1 for IN1 (r)
+    a.call("sub_sincos")         # A = sin(angle), B = cos(angle)
+    a.label("tri_w1"); a.jqm("tri_w1")
+    a.mov(DST_K, SRC_DRNF)       # K = r
+    a.mov(DST_L, SRC_A)          # L = sin
+    a_zero()
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_M)
+    a.mov(DST_DR, SRC_A)         # OUT0 = sin(angle) * r, RQM=1
+    a.mov(DST_L, SRC_B)          # L = cos
+    a_zero()
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_M)
+    a.label("tri_w2"); a.jqm("tri_w2")
+    a.mov(DST_DR, SRC_A)         # OUT1 = cos(angle) * r, RQM=1
+    a.label("tri_w3"); a.jqm("tri_w3")
+    a.jmp("cmd_loop")
 
     # --- 0x08 Radius ---
     start_cmd("cmd_rad")
@@ -1374,13 +1398,27 @@ def build_program() -> tuple[list[int], list[int]]:
 
     # Wait: `sub_nd_t1` is called from depth 0 (cmd_ras, cmd_tgt, cmd_prj, cmd_gyr, cmd_par) -> depth 2 max!
     # Also save 12w in sub_attitude by looping the 3 sin/cos pairs!
-    # --- 0x0C / 0x2C Rotate ---
+    # --- 0x0C / 0x2C Rotate (zero-race pipelined: compute sincos+X terms while host sends Y) ---
     start_cmd("cmd_rot")
-    read_n_into(IN0, 3)
-    ld_ram(IN1, DST_A); st_ram(R_T0, SRC_A)
-    ld_ram(IN2, DST_A); st_ram(R_T1, SRC_A)
-    ld_ram(IN0, DST_TR); a.call("sub_rot2d_step")
-    write_n_from(R_T2, 2); a.jmp("cmd_loop")
+    a.label("rot_w0"); a.jqm("rot_w0")
+    a.mov(DST_TR, SRC_DR)        # TR = angle, sets RQM=1 for IN1 (X)
+    a.label("rot_w1"); a.jqm("rot_w1")
+    st_ram(IN1, SRC_DR)          # IN1 = X, sets RQM=1 for IN2 (Y)
+    a.call("sub_sincos")         # A = sin(angle), B = cos(angle)
+    st_ram(R_T5, SRC_A); st_ram(R_T6, SRC_B)
+    ld_ram(IN1, DST_K); a.mov(DST_L, SRC_B)           # K = X, L = cos
+    a_eq_m(); st_ram(T0, SRC_A)                       # T0 = X * cos
+    ld_ram(R_T5, DST_L); a_eq_m(); st_ram(T1, SRC_A)  # T1 = X * sin
+    a.label("rot_w2"); a.jqm("rot_w2")
+    a.mov(DST_K, SRC_DRNF)                            # K = Y, L = sin
+    ld_ram(T0, DST_A); a.op(alu=ALU_ADD, acc=ACC_A, p=P_M)  # A = X*cos + Y*sin
+    a.mov(DST_DR, SRC_A)                              # OUT0, RQM=1
+    ld_ram(R_T6, DST_L)                               # L = cos
+    a_eq_m(); sub_ram(T1)                             # A = Y*cos - X*sin
+    a.label("rot_w3"); a.jqm("rot_w3")
+    a.mov(DST_DR, SRC_A)                              # OUT1, RQM=1
+    a.label("rot_w4"); a.jqm("rot_w4")
+    a.jmp("cmd_loop")
 
     # --- 0x1C / 0x3C Polar (clean 3-axis sequence using sub_pol_rot!) ---
     # For each axis, copy (a1, a2) -> (R_T0, R_T1), run sub_rot2d_step, copy back.
@@ -1397,8 +1435,9 @@ def build_program() -> tuple[list[int], list[int]]:
     # --- 0x14 / 0x34 Gyrate ---
     start_cmd("cmd_gyr")
     read_n_into(IN0, 6)
-    ld_ram(IN2, DST_TR); a.ld(DST_A, S_RY); st_ram(R_T4, SRC_A); a.call("sub_sc_pair")
-    ld_ram(IN1, DST_TR); a.call("sub_cos"); a.call("sub_inv0")
+    ld_ram(IN2, DST_TR); a.call("sub_sincos"); st_ram(S_RY, SRC_A); st_ram(C_RY, SRC_B)
+    ld_ram(IN1, DST_TR); a.call("sub_sincos"); st_ram(S_RX, SRC_A); st_ram(C_RX, SRC_B)
+    a.mov(DST_A, SRC_B); a.call("sub_inv0")
     ld_ram(TMP_C, DST_A); st_ram(R_T0, SRC_A)
     ld_ram(TMP_E, DST_A); st_ram(R_T1, SRC_A)
 
@@ -1422,7 +1461,7 @@ def build_program() -> tuple[list[int], list[int]]:
     a.call("sub_t1t0_shr1"); a.call("sub_norm32")
     ld_ram(TMP_C, DST_A); st_ram(R_T2, SRC_A)
     ld_ram(R_T1, DST_A); sub_ram(TMP_E); st_ram(R_T3, SRC_A)
-    ld_ram(IN1, DST_TR); a.call("sub_sin"); st_ram(TMP_C, SRC_A)
+    ld_ram(S_RX, DST_A); st_ram(TMP_C, SRC_A)
     ld_ram(R_T3, DST_A); st_ram(TMP_E, SRC_A)
     a.call("sub_norm16")
     mul_ram(R_T0, TMP_C); mul_a_ram(R_T2); neg_a(); st_ram(TMP_C, SRC_A)
@@ -1510,7 +1549,8 @@ def build_program() -> tuple[list[int], list[int]]:
     #    that bsnes copied only partially!)
     # Verify: keep `if Azs > MaxAZS: AZS = MaxAZS` (skipping the negative clamp)
     # and check all 8 zenith angles AND `par_clip_neg`!
-    a.op(alu=ALU_OR, acc=ACC_A, p=P_IDB, src=SRC_A); a.jsa0("par_aok")
+    # Clip AZS matching original DSP-1B signed comparison: if s16(MaxAZS - Azs) < 0, AZS = MaxAZS.
+    # This clips both Azs > MaxAZS and Azs in [0x8000 .. -32768 + MaxAZS].
     a.op(alu=ALU_SUB, acc=ACC_B, p=P_IDB, src=SRC_A); a.jnsb0("par_aok")
     ld_ram(TMP_MAX_AZS, DST_A); st_ram(TMP_AZS, SRC_A)
     a.label("par_aok")
@@ -1732,9 +1772,6 @@ def build_program() -> tuple[list[int], list[int]]:
     a.mov(DST_A, SRC_TR); a.op(alu=ALU_DEC, acc=ACC_A); a.mov(DST_TR, SRC_A)
     a.jnza("md_lp"); a.jmp("cmd_loop")
 
-    start_cmd("cmd_freeze")
-    a.jmp("cmd_freeze")
-
     cmd_map = [
         "cmd_mul", "cmd_attA", "cmd_par", "cmd_subA",
         "cmd_tri", "cmd_attA", "cmd_prj", "cmd_mtest",
@@ -1743,17 +1780,17 @@ def build_program() -> tuple[list[int], list[int]]:
 
         "cmd_inv", "cmd_attB", "cmd_par", "cmd_subB",
         "cmd_gyr", "cmd_attB", "cmd_prj", "cmd_mdump",
-        "cmd_rng", "cmd_objB", "cmd_freeze", "cmd_sclB",
+        "cmd_rng", "cmd_objB", "cmd_ras", "cmd_sclB",
         "cmd_pol", "cmd_objB", "cmd_tgt", "cmd_mdump",
 
         "cmd_mul2", "cmd_attC", "cmd_par", "cmd_subC",
         "cmd_tri", "cmd_attC", "cmd_prj", "cmd_msize",
-        "cmd_dist", "cmd_objC", "cmd_freeze", "cmd_sclC",
+        "cmd_dist", "cmd_objC", "cmd_ras", "cmd_sclC",
         "cmd_rot", "cmd_objC", "cmd_tgt", "cmd_msize",
 
         "cmd_inv", "cmd_attA", "cmd_par", "cmd_subA",
         "cmd_gyr", "cmd_attA", "cmd_prj", "cmd_mdump",
-        "cmd_rng2", "cmd_objA", "cmd_freeze", "cmd_sclA",
+        "cmd_rng2", "cmd_objA", "cmd_ras", "cmd_sclA",
         "cmd_pol", "cmd_objA", "cmd_tgt", "cmd_mdump",
     ]
 
