@@ -1,9 +1,19 @@
 # FES port
 
-This fork builds SNES for the FES DE25 against the FES MiSTer shell
-(fes-system/fes ADR 0011). Upstream: https://github.com/MiSTer-devel/SNES_MiSTer. The `master` branch mirrors
-upstream; port work is on `fes`. Port files live under `fes/`; every edit to
+This repository builds SNES for the FES DE25 against the FES MiSTer shell
+(fes-system/fes ADR 0011). Upstream: https://github.com/MiSTer-devel/SNES_MiSTer.
+Port work is on `fes`. Port files live under `fes/`; every edit to
 an upstream file is marked `FES:` with its reason.
+
+## Not a plain fork
+
+Upstream's history holds dumps of the NEC DSP programs, the CX4 table and the
+sound CPU's start-up ROM, and builds that contain them. `master` here is
+upstream's history without the DSP and CX4 files and without upstream's built
+cores (`releases/*.rbf`), and with zeros for the start-up ROM in `SMP.vhd`. It
+is rewritten by `fes/mirror.sh`: the same commits, authors and dates under new
+ids, each ending with the id of the upstream commit it came from. Commits on
+`fes` from before the rewrite end with their old id.
 
 ## Changes from upstream
 
@@ -51,9 +61,7 @@ an upstream file is marked `FES:` with its reason.
   into the core. They are not free, so they are not in this branch or in the
   core. FES sends the user's own file of the chip a cartridge has, on download
   index 0x80, before the cartridge; it refuses a game whose file is missing. No
-  other game needs one. `releases/` is without upstream's builds, which contain
-  the dumps: delete any that an upstream merge brings back, with
-  `dsp11b23410_*.mif` and `drom.mif`.
+  other game needs one.
 - CX4 table (`rtl/chip/CX4/cx4_table.mif`): written by `fes/cx4_table.py` from
   its formulas in place of upstream's `drom.mif`, a dump of the chip's table.
 - Sound CPU start-up program (`IPLROM` in `rtl/SMP.vhd`): upstream has a dump of
