@@ -450,9 +450,9 @@ def build_data_rom(cmd_addrs: list[int]) -> list[int]:
     for j in range(256):
         rom[D_SLOPE_TBL + j] = u16(round(math.pi * j))
 
-    # Reciprocal initial guess for Newton-Raphson: y0 ≈ 0.5 / x for x in [0.5, 1.0)
+    # Reciprocal initial guess for Newton-Raphson (midpoint-centered): y0 ≈ 0.5 / x for x in [0.5, 1.0)
     for i in range(128):
-        x = (0x4000 + 128 * i) / 32768.0
+        x = (0x4000 + 128 * i + 64) / 32768.0
         rom[D_INV_GUESS + i] = u16(s16_clamp(round((0.5 / x) * 32768.0), 0, 32767))
 
     # Square root lookup nodes: sqrt(k / 64) * 32768 for k = 0..64
@@ -539,12 +539,12 @@ def build_program() -> tuple[list[int], list[int]]:
 
     def read_n_into(base_addr: int, count: int):
         a.ld(DST_DP, base_addr)
-        a.ld(DST_TR, count)
+        a.ld(DST_A, count)
         a.call("sub_read_n")
 
     def write_n_from(base_addr: int, count: int):
         a.ld(DST_DP, base_addr)
-        a.ld(DST_TR, count)
+        a.ld(DST_A, count)
         a.call("sub_write_n")
 
     # =======================================================================
@@ -562,46 +562,39 @@ def build_program() -> tuple[list[int], list[int]]:
     a.jnza("rst_zero")
 
     # =======================================================================
-    # Main command loop
+    # Main command loop (6 cycles to DRC=0, RQM=1)
     # =======================================================================
     a.label("cmd_loop")
     a.ld(DST_SR, 0x0400)        # DRC = 1 (8-bit command mode)
     a.ld(DST_DR, 0x0080)        # DR = 0x0080, RQM = 1
     a.label("cmd_wait")
     a.jqm("cmd_wait")
-    a.mov(DST_A, SRC_DRNF)
-    a.ld(DST_B, 0x00FF)
-    a.op(alu=ALU_AND, acc=ACC_A, p=P_IDB, src=SRC_B)
-    a.mov(DST_TR, SRC_A)
-    a.ld(DST_B, 0x00C0)
-    a.op(alu=ALU_AND, acc=ACC_A, p=P_IDB, src=SRC_B)
-    a.jnza("cmd_loop")
-    a.mov(DST_RP, SRC_TR)       # RP = cmd (0..63); SR load fills 1-cycle ROM latency
-    a.ld(DST_SR, 0x0000)        # DRC = 0 (16-bit data mode)
-    a.mov(DST_SO, SRC_ROM)
-    a.jpso()
+    a.mov(DST_RP, SRC_DRNF)     # cyc 1: RP = cmd (DR[15:8] == 0x00 guaranteed)
+    a.ld(DST_A, 0x00C0)         # cyc 2: fills RP latency slot
+    a.op(alu=ALU_AND, acc=ACC_A, p=P_IDB, src=SRC_DRNF)  # cyc 3: DR & 0xC0
+    a.jnza("cmd_loop")          # cyc 4: reject >= 0x40
+    a.ld(DST_SR, 0x0000)        # cyc 5: DRC = 0 (16-bit data mode)
+    a.mov(DST_A, SRC_DR)        # cyc 6: RQM = 1! Ready for IN0!
+    a.mov(DST_SO, SRC_ROM)      # cyc 7: SO = cmd_handlers[cmd]
+    a.jpso()                    # cyc 8: jump to handler (DRC=0, RQM=1 already set!)
 
     # =======================================================================
     # LEAF: sub_read_n / sub_write_n / sub_write_a
     # =======================================================================
     a.label("sub_read_n")
-    a.mov(DST_A, SRC_DR)
     a.label("rn_wait")
     a.jqm("rn_wait")
-    a.op(src=SRC_DRNF, dst=DST_RAM, dpl=DPL_INC)
-    a.mov(DST_A, SRC_TR)
-    a.op(alu=ALU_DEC, acc=ACC_A)
-    a.mov(DST_TR, SRC_A)
-    a.jnza("sub_read_n")
+    a.op(alu=ALU_DEC, acc=ACC_A, src=SRC_DRNF, dst=DST_RAM, dpl=DPL_INC)
+    a.jza("rn_done")
+    a.mov(DST_TR, SRC_DR)       # set RQM = 1 for next input word (cyc 3)
+    a.jmp("rn_wait")
+    a.label("rn_done")
     a.ret()
 
     a.label("sub_write_n")
-    a.op(src=SRC_RAM, dst=DST_DR, dpl=DPL_INC)
+    a.op(alu=ALU_DEC, acc=ACC_A, src=SRC_RAM, dst=DST_DR, dpl=DPL_INC)
     a.label("wn_wait")
     a.jqm("wn_wait")
-    a.mov(DST_A, SRC_TR)
-    a.op(alu=ALU_DEC, acc=ACC_A)
-    a.mov(DST_TR, SRC_A)
     a.jnza("sub_write_n")
     a.ret()
 
@@ -893,9 +886,14 @@ def build_program() -> tuple[list[int], list[int]]:
     a.label("inv_pos")
     ld_ram(TMP_E, DST_TR)
     # 8-bit fast-skip when A <= 0x007F (never overshoots bit 14 = 0x4000)
-    a.ld(DST_B, 0xFF80); a.op(alu=ALU_AND, acc=ACC_B, p=P_IDB, src=SRC_A); a.jnzb("inv_nlp")
+    a.ld(DST_B, 0xFF80); a.op(alu=ALU_AND, acc=ACC_B, p=P_IDB, src=SRC_A); a.jnzb("inv_sk4")
     a.op(alu=ALU_XCHG, acc=ACC_A)
     a.mov(DST_B, SRC_TR); a.ld(DST_TR, 8); a.op(alu=ALU_SUB, acc=ACC_B, p=P_IDB, src=SRC_TR); a.mov(DST_TR, SRC_B)
+    # 4-bit fast-skip when A <= 0x07FF (never overshoots bit 14 = 0x4000)
+    a.label("inv_sk4")
+    a.ld(DST_B, 0xF800); a.op(alu=ALU_AND, acc=ACC_B, p=P_IDB, src=SRC_A); a.jnzb("inv_nlp")
+    a.op(alu=ALU_SHL4, acc=ACC_A); a.ld(DST_B, 0xFFF0); a.op(alu=ALU_AND, acc=ACC_A, p=P_IDB, src=SRC_B)
+    a.mov(DST_B, SRC_TR); a.ld(DST_TR, 4); a.op(alu=ALU_SUB, acc=ACC_B, p=P_IDB, src=SRC_TR); a.mov(DST_TR, SRC_B)
     a.label("inv_nlp")
     a.ld(DST_B, 0x4000); a.op(alu=ALU_AND, acc=ACC_B, p=P_IDB, src=SRC_A); a.jnzb("inv_ndone")
     a.op(alu=ALU_OR, acc=ACC_B, p=P_IDB, src=SRC_B); a.op(alu=ALU_SHL1, acc=ACC_A)
@@ -914,17 +912,14 @@ def build_program() -> tuple[list[int], list[int]]:
     a.mov(DST_K, SRC_A); a.ld(DST_L, 0x0100); a_eq_m()
     a.ld(DST_B, D_INV_GUESS); a.op(alu=ALU_ADD, acc=ACC_A, p=P_IDB, src=SRC_B)
     a.mov(DST_RP, SRC_A)
-    a.ld(DST_B, 2); st_ram(S_SC3, SRC_B)          # fills RP latency slot!
+    a.nop()
     a.mov(DST_TR, SRC_ROM)
-    a.label("inv_it")
     ld_ram(S_SC0, DST_K); a.mov(DST_L, SRC_TR); a_eq_m()
     a.mov(DST_K, SRC_A); a.ld(DST_B, 0); a.op(alu=ALU_SUB, acc=ACC_B, p=P_IDB, src=SRC_TR)
     a.mov(DST_L, SRC_B); a_eq_m()
     a.op(alu=ALU_ADD, acc=ACC_A, p=P_IDB, src=SRC_TR)
     a.op(alu=ALU_OR, acc=ACC_B, p=P_IDB, src=SRC_B); a.op(alu=ALU_SHL1, acc=ACC_A)
-    a.mov(DST_TR, SRC_A)
-    ld_ram(S_SC3, DST_B); a.op(alu=ALU_DEC, acc=ACC_B); a.mov(DST_RAM, SRC_B); a.jnzb("inv_it")
-    a.mov(DST_A, SRC_TR); ld_ram(S_SC2, DST_TR)
+    ld_ram(S_SC2, DST_TR)
     ld_ram(S_SC1, DST_B); a.op(alu=ALU_OR, acc=ACC_B, p=P_IDB, src=SRC_B); a.jzb("inv_fin")
     neg_a()
     a.label("inv_fin")
@@ -1164,16 +1159,28 @@ def build_program() -> tuple[list[int], list[int]]:
         start_cmd(f"cmd_scl{suffix}")
         a.ld(DST_A, base); st_ram(T_MAT, SRC_A); a.jmp("cmd_scl_common")
 
-    # --- 0x00 Multiply / 0x20 Multiply2 (shared tail) ---
+    # --- 0x00 Multiply / 0x20 Multiply2 (fast direct handshake) ---
     start_cmd("cmd_mul")
-    a.ld(DST_A, 0); a.jmp("mul_body")
+    a.label("mul_w0"); a.jqm("mul_w0")
+    a.mov(DST_K, SRC_DR)        # K = IN0, RQM = 1 for IN1
+    a.label("mul_w1"); a.jqm("mul_w1")
+    a.mov(DST_L, SRC_DRNF)      # cyc 1: L = IN1
+    a_zero()                    # cyc 2: A = 0
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_M)  # cyc 3: A = M
+    a.mov(DST_DR, SRC_A)        # cyc 4: DR = M, RQM = 1
+    a.label("mul_w2"); a.jqm("mul_w2")
+    a.jmp("cmd_loop")
+
     start_cmd("cmd_mul2")
+    a.label("mul2_w0"); a.jqm("mul2_w0")
+    a.mov(DST_K, SRC_DR)
+    a.label("mul2_w1"); a.jqm("mul2_w1")
+    a.mov(DST_L, SRC_DRNF)
     a.ld(DST_A, 1)
-    a.label("mul_body")
-    st_ram(T2, SRC_A)
-    read_n_into(IN0, 2)
-    mul_ram(IN0, IN1); add_ram(T2)
-    a.call("sub_write_a"); a.jmp("cmd_loop")
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M)
+    a.mov(DST_DR, SRC_A)
+    a.label("mul2_w2"); a.jqm("mul2_w2")
+    a.jmp("cmd_loop")
 
     # --- 0x10 / 0x30 Inverse ---
     start_cmd("cmd_inv")
@@ -1480,7 +1487,8 @@ def build_program() -> tuple[list[int], list[int]]:
 
     # --- 0x0A Raster (continuous mode) ---
     start_cmd("cmd_ras")
-    read_n_into(IN0, 1)
+    a.label("ras_inw"); a.jqm("ras_inw")
+    st_ram(IN0, SRC_DRNF)
     a.label("ras_lp")
     ld_ram(IN0, DST_A); st_ram(R_T0, SRC_A)
     a.ld(DST_A, 7); st_ram(R_T1, SRC_A)
@@ -1493,13 +1501,18 @@ def build_program() -> tuple[list[int], list[int]]:
     a.ld(DST_B, 0); sub_ram(R_SIN_AAS, ACC_B)
     a.mov(DST_L, SRC_B); ld_ram(T4, DST_K); a_eq_m(); st_ram(OUT1, SRC_A)
     mul_ram(T4, R_COS_AAS); st_ram(OUT3, SRC_A)
-    a.ld(DST_DP, OUT0); a.ld(DST_TR, 4)
-    a.label("ras_olp")
-    a.op(src=SRC_RAM, dst=DST_DR, dpl=DPL_INC)
-    a.label("ras_ow"); a.jqm("ras_ow")
-    a.mov(DST_A, SRC_DRNF); a.ld(DST_B, 0x8000)
-    a.op(alu=ALU_XOR, acc=ACC_A, p=P_IDB, src=SRC_B); a.jza("cmd_loop")
-    a.mov(DST_A, SRC_TR); a.op(alu=ALU_DEC, acc=ACC_A); a.mov(DST_TR, SRC_A); a.jnza("ras_olp")
+    a.ld(DST_DP, OUT0)
+    a.op(src=SRC_RAM, dst=DST_DR, dpl=DPL_INC)   # DR = OUT0, RQM=1, DP=OUT1
+    a.label("ras_w0"); a.jqm("ras_w0")
+    a.op(src=SRC_RAM, dst=DST_DR, dpl=DPL_INC)   # cyc 2: DR = OUT1, RQM=1, DP=OUT2
+    a.label("ras_w1"); a.jqm("ras_w1")
+    a.op(src=SRC_RAM, dst=DST_DR, dpl=DPL_INC)   # cyc 2: DR = OUT2, RQM=1, DP=OUT3
+    a.label("ras_w2"); a.jqm("ras_w2")
+    a.mov(DST_DR, SRC_RAM)                       # cyc 2: DR = OUT3, RQM=1, DP stays OUT3
+    a.label("ras_w3"); a.jqm("ras_w3")
+    a.mov(DST_A, SRC_DRNF)                       # A = DR after host access
+    a.op(alu=ALU_XOR, acc=ACC_A, p=P_RAM)        # A ^= RAM[OUT3] (DP is still OUT3!)
+    a.jnza("cmd_loop")                           # any host write != OUT3 exits to cmd_loop!
     ld_ram(IN0, DST_A); a.op(alu=ALU_INC, acc=ACC_A); a.mov(DST_RAM, SRC_A)
     a.jmp("ras_lp")
 

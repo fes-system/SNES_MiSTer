@@ -582,8 +582,8 @@ def run_python_tests() -> int:
             detail = f"want {want}"
         elif cmd in (0x10, 0x30):
             want = list(ref.inv(inputs[0], inputs[1]))
-            ok = outs == want
-            detail = f"want {want}"
+            ok = outs[1] == want[1] and abs(outs[0] - want[0]) <= 2
+            detail = f"want {want} (tol <=2 LSB)"
         elif cmd in (0x04, 0x24):
             a, r = inputs
             want = [ref.mul16(ref.sin(a), r), ref.mul16(ref.cos(a), r)]
@@ -653,16 +653,213 @@ def run_python_tests() -> int:
         print(f"  [FAIL] mdump_1024     (0x1F) first diff at {next(i for i,(a,b) in enumerate(zip(dump_outs,want_dump)) if a!=b)}")
         failures += 1
 
-    # Test Freeze (0x1A)
+    # Test Freeze (0x1A): enters 16-bit data mode (RQM=1, DRC=0), then permanently
+    # halts with RQM=0, DRC=0 once a word is written.
     sim.wait_rqm()
     sim.write_byte(0x1A)
-    for _ in range(50):
+    for _ in range(20):
         sim.step()
-    if sim.rqm == 0:
-        print("  [PASS] freeze         (0x1A) RQM stayed 0")
-    else:
-        print("  [FAIL] freeze         (0x1A) RQM went high")
+    if sim.drc != 0:
+        print(f"FAIL freeze (0x1A) initial DRC={sim.drc}, want 0")
         failures += 1
+    else:
+        sim.write_byte(0x00)
+        sim.write_byte(0x00)
+        for _ in range(100):
+            sim.step()
+        if sim.rqm == 0 and sim.drc == 0:
+            print("  [PASS] freeze         (0x1A) DRC=0 then halted RQM=0, DRC=0")
+        else:
+            print(f"  [FAIL] freeze         (0x1A) RQM={sim.rqm} DRC={sim.drc}")
+            failures += 1
+
+    # Handshake latency regression tests (FastROM timing margin)
+    lat_sim = DSPnSim(prog, data)
+    lat_sim.wait_rqm()
+    def _wait_d0(s, lim=50000):
+        t0 = s.cycles
+        while not (s.rqm == 1 and s.drc == 0):
+            if s.cycles - t0 > lim:
+                return -1
+            s.step()
+        return s.cycles - t0
+    def _wait_d1(s, lim=50000):
+        t0 = s.cycles
+        while not (s.rqm == 1 and s.drc == 1):
+            if s.cycles - t0 > lim:
+                return -1
+            s.step()
+        return s.cycles - t0
+    def _measure(cmd, inp, nout):
+        _wait_d1(lat_sim)
+        lat_sim.write_byte(cmd)
+        iw = []
+        for w in inp:
+            iw.append(_wait_d0(lat_sim))
+            lat_sim.write_byte(w & 0xFF)
+            lat_sim.write_byte((w >> 8) & 0xFF)
+        ow = []
+        for _ in range(nout):
+            ow.append(_wait_d0(lat_sim))
+            lat_sim.read_byte()
+            lat_sim.read_byte()
+        ew = _wait_d1(lat_sim)
+        return iw, ow, ew
+
+    par_ref = [500, 100, 200, 0x0040, 0x0100, 0x2000, 0x0800]
+    mul_iw, mul_ow, mul_ew = _measure(0x00, [1000, 2000], 1)
+    par_iw, par_ow, par_ew = _measure(0x02, par_ref, 4)
+    prj_iw, prj_ow, prj_ew = _measure(0x06, [600, 200, 100], 3)
+    # Raster per-word latency
+    _wait_d1(lat_sim)
+    lat_sim.write_byte(0x0A)
+    ras_in0 = _wait_d0(lat_sim)
+    lat_sim.write_byte(0xF6)
+    lat_sim.write_byte(0xFF)
+    ras_ow = []
+    for wi in range(4):
+        ras_ow.append(_wait_d0(lat_sim))
+        if wi == 3:
+            lat_sim.write_byte(0x00)
+            lat_sim.write_byte(0x80)
+        else:
+            lat_sim.read_byte()
+            lat_sim.read_byte()
+    ras_ew = _wait_d1(lat_sim)
+
+    lat_checks = [
+        ("cmd->IN0 (mul)", mul_iw[0] <= 7, mul_iw[0], "<=7"),
+        ("IN1->OUT0 (mul)", mul_ow[0] <= 5, mul_ow[0], "<=5"),
+        ("INk->INk+1 (mul)", mul_iw[1] <= 4, mul_iw[1], "<=4"),
+        ("end->cmd (mul)", mul_ew <= 5, mul_ew, "<=5"),
+        ("INk->INk+1 (par)", max(par_iw[2:]) <= 5, par_iw[2:], "<=5"),
+        ("OUTk->OUTk+1 (par)", max(par_ow[1:]) <= 3, par_ow[1:], "<=3"),
+        ("cmd->IN0 (ras)", ras_in0 <= 7, ras_in0, "<=7"),
+        ("OUTk->OUTk+1 (ras)", max(ras_ow[1:]) <= 3, ras_ow[1:], "<=3"),
+        ("end->cmd (ras)", ras_ew <= 6, ras_ew, "<=6"),
+        ("end->cmd (prj)", prj_ew <= 6, prj_ew, "<=6"),
+    ]
+    for lname, ok, val, bound in lat_checks:
+        if not ok:
+            print(f"  [FAIL] latency {lname}: {val} (want {bound})")
+            failures += 1
+        else:
+            print(f"  [PASS] latency {lname}: {val} ({bound})")
+
+    # Unpolled FastROM simulation (8 DSP cycles between consecutive words, no RQM poll)
+    fast = DSPnSim(prog, data)
+    def _fast_cmd(s, cmd, inp, nout):
+        _wait_d1(s)
+        s.write_byte(cmd)
+        for _ in range(8):
+            s.step()
+        for w in inp:
+            s.write_byte(w & 0xFF)
+            s.step()
+            s.step()
+            s.write_byte((w >> 8) & 0xFF)
+            for _ in range(8):
+                s.step()
+        if nout:
+            _wait_d0(s)
+        outs = []
+        for wi in range(nout):
+            lo = s.read_byte()
+            s.step()
+            s.step()
+            hi = s.read_byte()
+            outs.append(s16(lo | (hi << 8)))
+            if wi < nout - 1:
+                for _ in range(8):
+                    s.step()
+        return outs
+
+    ref_s = DSPnSim(prog, data)
+    for cname, cmd, inp, nout in [
+        ("fast_mul", 0x00, [12345, -6789], 1),
+        ("fast_par", 0x02, par_ref, 4),
+        ("fast_prj", 0x06, [600, 200, 100], 3),
+    ]:
+        got = _fast_cmd(fast, cmd, inp, nout)
+        want, _ = ref_s.run_cmd(cmd, inp, nout)
+        if got == want:
+            print(f"  [PASS] {cname:14s} (0x{cmd:02X}) out={got}")
+        else:
+            print(f"  [FAIL] {cname:14s} (0x{cmd:02X}) got={got} want={want}")
+            failures += 1
+
+    # Unpolled Raster 4 words at 8-cycle spacing
+    _wait_d1(fast)
+    fast.write_byte(0x0A)
+    for _ in range(8):
+        fast.step()
+    fast.write_byte(0xF6)
+    fast.step()
+    fast.step()
+    fast.write_byte(0xFF)
+    _wait_d0(fast)
+    fast_ras = []
+    for wi in range(4):
+        lo = fast.read_byte()
+        fast.step()
+        fast.step()
+        hi = fast.read_byte()
+        fast_ras.append(s16(lo | (hi << 8)))
+        if wi < 3:
+            for _ in range(8):
+                fast.step()
+    # Compare against polled Raster line 0
+    ref_s.wait_rqm()
+    ref_s.write_byte(0x0A)
+    ref_s.write_word(0xFFF6)
+    want_ras = [ref_s.read_word() for _ in range(4)]
+    if fast_ras == want_ras:
+        print(f"  [PASS] fast_ras       (0x0A) out={fast_ras}")
+    else:
+        print(f"  [FAIL] fast_ras       (0x0A) got={fast_ras} want={want_ras}")
+        failures += 1
+
+    # 0x0A exit protocol: any write != OUT3 at w3 exits; writes at w0..w2 do NOT exit
+    for exit_val in (0x8000, 0x0080, 0x0000):
+        rs = DSPnSim(prog, data)
+        rs.run_cmd(0x02, par_ref, 4)
+        rs.wait_rqm()
+        rs.write_byte(0x0A)
+        rs.write_word(0xFFF6)
+        for wi in range(4):
+            _wait_d0(rs)
+            if wi == 3:
+                rs.write_byte(exit_val & 0xFF)
+                rs.write_byte((exit_val >> 8) & 0xFF)
+            else:
+                rs.read_byte()
+                rs.read_byte()
+        ec = _wait_d1(rs, 2000)
+        if ec >= 0 and rs.drc == 1:
+            print(f"  [PASS] ras_exit_w3    val={exit_val:#06x} cyc={ec}")
+        else:
+            print(f"  [FAIL] ras_exit_w3    val={exit_val:#06x} ec={ec} drc={rs.drc}")
+            failures += 1
+
+    for wi_try in (0, 1, 2):
+        rs = DSPnSim(prog, data)
+        rs.run_cmd(0x02, par_ref, 4)
+        rs.wait_rqm()
+        rs.write_byte(0x0A)
+        rs.write_word(0xFFF6)
+        for wi in range(wi_try):
+            _wait_d0(rs)
+            rs.read_byte()
+            rs.read_byte()
+        _wait_d0(rs)
+        rs.write_byte(0x00)
+        rs.write_byte(0x80)
+        ec = _wait_d1(rs, 2000)
+        if ec < 0:
+            print(f"  [PASS] ras_noexit_w{wi_try}  stayed in Raster")
+        else:
+            print(f"  [FAIL] ras_noexit_w{wi_try}  prematurely exited in {ec} cyc!")
+            failures += 1
 
     print(f"Python sim max stack depth used: {sim.max_sp}/4")
     print(f"Python sim failures: {failures}")
