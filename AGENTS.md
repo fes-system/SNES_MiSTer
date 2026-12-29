@@ -1,6 +1,6 @@
 # Working in this fork
 
-This is a MiSTer core's fork for FES. The shared rulebook is
+This is a MiSTer core's port for FES. The shared rulebook is
 [AGENTS.md in fes-system/fes](https://github.com/fes-system/fes/blob/main/AGENTS.md#pr-workflow-lanes-merge-gate-review-stacks-hil-ops):
 lanes, merge gate, review, stacks and merge authority. It applies here, with
 the differences below. How a port is built and pinned:
@@ -8,8 +8,12 @@ the differences below. How a port is built and pinned:
 
 ## Branches
 
-- PRs go into `fes`. `master` is a pure mirror of upstream: never commit to it
-  or open a PR into it.
+- PRs go into `fes`. `master` is upstream's history without the chip dumps,
+  made by `fes/mirror.sh`: never commit to it or open a PR into it. This is not
+  a GitHub fork, and it has no weekly upstream sync. To take a new upstream
+  version, run the script on a fresh bare clone of upstream, push its `master`
+  here (a fast-forward), and merge `master` into `fes` through a PR.
+- Never bring in a commit from upstream itself: its history holds the dumps.
 - Never force-push or rebase `fes`: published pins name its commits.
 
 ## Handing a PR to Lander
