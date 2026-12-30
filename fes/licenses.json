@@ -259,6 +259,22 @@
       "path": "rtl/chip/DSP/dsp1_clean_p.mif"
     },
     {
+      "basis": "header",
+      "copyright": [
+        "Copyright (C) 2026 the FES contributors"
+      ],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/DSP/dsp2_clean_d.mif"
+    },
+    {
+      "basis": "header",
+      "copyright": [
+        "Copyright (C) 2026 the FES contributors"
+      ],
+      "license": "GPL-3.0-or-later",
+      "path": "rtl/chip/DSP/dsp2_clean_p.mif"
+    },
+    {
       "basis": "repository: LICENSE",
       "copyright": [],
       "license": "GPL-3.0-or-later",
