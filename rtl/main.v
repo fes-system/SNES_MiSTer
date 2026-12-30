@@ -98,6 +98,7 @@ module main (
 	input             IO_WR,
 
 	// FES: the user's DSP chip ROM (rtl/chip/DSP/DSPn.vhd)
+	input             DSP_USE_USER,
 	input      [12:0] DSP_LD_ADDR,
 	input      [15:0] DSP_LD_DATA,
 	input             DSP_LD_WR,
@@ -433,6 +434,7 @@ DSP_LHRomMap DSP_LHRomMap
 	
 	.cc_dip(CC_DIP),
 
+	.dsp_use_user(DSP_USE_USER),
 	.dsp_ld_addr(DSP_LD_ADDR),
 	.dsp_ld_data(DSP_LD_DATA),
 	.dsp_ld_wr(DSP_LD_WR),

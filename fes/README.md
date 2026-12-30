@@ -56,12 +56,27 @@ ids, each ending with the id of the upstream commit it came from. Commits on
   `NEW_DATA_WITH_NBE_READ`, the same as upstream's `NO_NBE` without byte masks.
   `spram` reads `OLD_DATA` during a write, as Agilex 5's single port has no
   new-data mode: only the write's own clock sees the old word.
-- Chip programs the user supplies (`rtl/chip/DSP/DSPn.vhd`, `[[firmware.slots]]`
-  in `fes/port.toml`): upstream builds dumps of the DSP-1, 1B, 2, 3, 4 and ST010
+- Chip programs (`rtl/chip/DSP/DSPn.vhd`, `[[firmware.slots]]` in
+  `fes/port.toml`): upstream builds dumps of the DSP-1, 1B, 2, 3, 4 and ST010
   into the core. They are not free, so they are not in this branch or in the
-  core. FES sends the user's own file of the chip a cartridge has, on download
-  index 0x80, before the cartridge; it refuses a game whose file is missing. No
-  other game needs one.
+  core.
+  - **DSP-1 and DSP-1B (built-in clean program):** `fes/dsp1_clean.py`
+    (GPL-3.0-or-later) generates `rtl/chip/DSP/dsp1_clean_p.mif` and
+    `rtl/chip/DSP/dsp1_clean_d.mif` from public command specifications and
+    analytical formulas only (sneslab.net DSP-1 wiki pages and GPL-3.0 `bsnes`
+    `dsp1emu.cpp` behavioral math, without any ROM dump bytes or static
+    lookup tables). `DSPn.vhd` runs this built-in program by default when
+    `VER = "000"` and `USE_USER_ROM = '0'`. The `snes_dsp1` and `snes_dsp1b`
+    slots use `delivery = "mister-snes-chip-optional"`: if the user places a
+    `dsp1.rom`/`dsp1b.rom` file in the library, FES sends it on download index
+    `0x80` before the cartridge and `DSPn.vhd` switches to it for that game;
+    otherwise the core runs the built-in program with no user file required.
+    Run `python3 fes/dsp1_clean.py --check` to verify generated MIFs, and
+    `python3 fes/test_dsp1.py` (optionally `--original /path/to/dsp1b.rom`)
+    for Python/GHDL verification.
+  - **DSP-2, DSP-3, DSP-4 and ST010:** FES sends the user's own file of the
+    chip a cartridge has, on download index `0x80`, before the cartridge; it
+    refuses a game whose file is missing. No other game needs one.
 - CX4 table (`rtl/chip/CX4/cx4_table.mif`): written by `fes/cx4_table.py` from
   its formulas in place of upstream's `drom.mif`, a dump of the chip's table.
 - Sound CPU start-up program (`IPLROM` in `rtl/SMP.vhd`): upstream has a dump of

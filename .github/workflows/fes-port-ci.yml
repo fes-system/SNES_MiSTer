@@ -6,6 +6,6 @@ on:
     branches: [fes]
 jobs:
   port:
-    uses: fes-system/fes/.github/workflows/port-ci.yml@5416199b0bb06a15bf12a0df7bb90a4b99aaa56a
+    uses: fes-system/fes/.github/workflows/port-ci.yml@4df9324b32c2485a4b0b4cc2f1bdd86dee74b663
     with:
-      fes_ref: 5416199b0bb06a15bf12a0df7bb90a4b99aaa56a
+      fes_ref: 4df9324b32c2485a4b0b4cc2f1bdd86dee74b663

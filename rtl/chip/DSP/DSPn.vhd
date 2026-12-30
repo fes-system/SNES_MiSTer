@@ -22,6 +22,7 @@ entity DSPn is
 		VER			: in std_logic_vector(2 downto 0); -- 00-DSP1, 01-DSP2, 10-DSP3, 11-DSP4
 
 		-- FES: the user's chip ROM, in 16-bit words (see PROG_ROM)
+		USE_USER_ROM	: in std_logic := '0';
 		ROM_LD_ADDR	: in std_logic_vector(12 downto 0);
 		ROM_LD_DATA	: in std_logic_vector(15 downto 0);
 		ROM_LD_WR	: in std_logic;
@@ -97,8 +98,13 @@ architecture rtl of DSPn is
 	signal PROG_ROM_WE, DATA_ROM_WE : std_logic;
 	signal PROG_ROM_ADDR : std_logic_vector(10 downto 0);
 	signal PROG_ROM_Q	: std_logic_vector(23 downto 0);
+	signal USER_PROG_ROM_Q	: std_logic_vector(23 downto 0);
+	signal BUILTIN_PROG_ROM_Q	: std_logic_vector(23 downto 0);
 	signal DATA_ROM_ADDR : std_logic_vector(10 downto 0);
 	signal DATA_ROM_Q	: std_logic_vector(15 downto 0);
+	signal USER_DATA_ROM_Q	: std_logic_vector(15 downto 0);
+	signal BUILTIN_DATA_ROM_Q	: std_logic_vector(15 downto 0);
+	signal USE_BUILTIN	: std_logic;
 	signal DATA_RAM_DI	: std_logic_vector(7 downto 0);
 	signal DATA_RAM_ADDR_A, DATA_RAM_ADDR_B	: std_logic_vector(10 downto 0);
 	signal DATA_RAM_Q_A, DATA_RAM_Q_B : std_logic_vector(15 downto 0);
@@ -486,11 +492,16 @@ begin
 		end if;
 	end process; 
 
-	-- FES: upstream builds dumps of the DSP-1, 1B, 2, 3, 4 and ST010 programs in
-	-- here. They are not free, so these memories start empty and take the user's
-	-- own copy of the one chip the cartridge has, before the cartridge itself:
+	-- FES: DSP-1 / DSP-1B use the clean open-source built-in program by default
+	-- (written by fes/dsp1_clean.py). When the user supplies a chip ROM
+	-- (USE_USER_ROM='1'), or for DSP-2/3/4/ST010 (VER /= "000"), the core uses
+	-- the user-loaded RAMs below, populated before the cartridge:
 	-- 2048 program words of 32 bits (bits 31..24 unused), low half first, then
 	-- the data words. No chip's program is longer: the PC has 11 bits.
+	USE_BUILTIN <= '1' when USE_USER_ROM = '0' and VER = "000" else '0';
+	PROG_ROM_Q <= BUILTIN_PROG_ROM_Q when USE_BUILTIN = '1' else USER_PROG_ROM_Q;
+	DATA_ROM_Q <= BUILTIN_DATA_ROM_Q when USE_BUILTIN = '1' else USER_DATA_ROM_Q;
+
 	PROG_ROM_WE <= ROM_LD_WR and not ROM_LD_ADDR(12) and ROM_LD_ADDR(0);
 	DATA_ROM_WE <= ROM_LD_WR and ROM_LD_ADDR(12);
 
@@ -510,7 +521,16 @@ begin
 		address	=> PROG_ROM_ADDR,
 		data		=> ROM_LD_DATA(7 downto 0) & ROM_LD_LOW,
 		wren		=> PROG_ROM_WE,
-		q			=> PROG_ROM_Q
+		q			=> USER_PROG_ROM_Q
+	);
+
+	BUILTIN_PROG_ROM : entity work.spram generic map(11, 24, "rtl/chip/DSP/dsp1_clean_p.mif")
+	port map(
+		clock		=> CLK,
+		address	=> PC,
+		data		=> (others => '0'),
+		wren		=> '0',
+		q			=> BUILTIN_PROG_ROM_Q
 	);
 
 	DATA_ROM_ADDR <= ROM_LD_ADDR(10 downto 0) when DATA_ROM_WE = '1' else
@@ -522,7 +542,16 @@ begin
 		address	=> DATA_ROM_ADDR,
 		data		=> ROM_LD_DATA,
 		wren		=> DATA_ROM_WE,
-		q			=> DATA_ROM_Q
+		q			=> USER_DATA_ROM_Q
+	);
+
+	BUILTIN_DATA_ROM : entity work.spram generic map(10, 16, "rtl/chip/DSP/dsp1_clean_d.mif")
+	port map(
+		clock		=> CLK,
+		address	=> RP(9 downto 0),
+		data		=> (others => '0'),
+		wren		=> '0',
+		q			=> BUILTIN_DATA_ROM_Q
 	);
 	
 	DATA_RAM_ADDR_A <= "000" & DP(7 downto 0) when VER(2)='0' else DP;

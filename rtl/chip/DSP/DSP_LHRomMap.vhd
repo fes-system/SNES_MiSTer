@@ -57,6 +57,7 @@ entity DSP_LHRomMap is
 		CC_DIP		: in std_logic_vector(7 downto 0);
 
 		-- FES: the user's DSP chip ROM (rtl/chip/DSP/DSPn.vhd)
+		DSP_USE_USER	: in std_logic := '0';
 		DSP_LD_ADDR	: in std_logic_vector(12 downto 0);
 		DSP_LD_DATA	: in std_logic_vector(15 downto 0);
 		DSP_LD_WR	: in std_logic;
@@ -290,6 +291,7 @@ begin
 		DP_SEL      => DP_SEL,
 
 		VER			=> MAP_DSP_VER,
+		USE_USER_ROM	=> DSP_USE_USER,
 		ROM_LD_ADDR	=> DSP_LD_ADDR,
 		ROM_LD_DATA	=> DSP_LD_DATA,
 		ROM_LD_WR	=> DSP_LD_WR,
