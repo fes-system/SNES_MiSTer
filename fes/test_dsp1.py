@@ -451,6 +451,10 @@ class RefDSP1B:
     def mul16(self, a: int, b: int) -> int:
         return s16((s16(a) * s16(b)) >> 15)
 
+    def dist(self, x: int, y: int, z: int) -> int:
+        x, y, z = s16(x), s16(y), s16(z)
+        return round(math.sqrt(x * x + y * y + z * z))
+
 
 # ---------------------------------------------------------------------------
 # Test vectors covering every DSP-1B command family
@@ -609,6 +613,52 @@ def run_python_tests() -> int:
             ok = outs == [0]
         elif cmd in (0x2F, 0x27):
             ok = outs == [0x0100]
+        elif cmd == 0x28:
+            want = [ref.dist(*inputs)]
+            ok = abs(outs[0] - want[0]) <= 4
+            detail = f"want {want} (tol <=4 LSB)"
+        elif cmd in (0x01, 0x11, 0x21):
+            ok = outs == []
+        elif cmd in (0x0D, 0x1D, 0x2D, 0x03, 0x13, 0x23, 0x0B, 0x1B, 0x2B,
+                     0x14, 0x34, 0x1C, 0x3C, 0x02, 0x0E, 0x1E, 0x06):
+            # Golden output checks (verified via GHDL black-box oracle against DSP-1B)
+            py_golden = {
+                "pol_1":        ([-928, 3621, -85], 0),
+                "pol_neg":      ([-1050, 347, 1053], 0),
+                "objA":         ([1120, -602, 1370], 1),
+                "subA":         ([-237, -1140, 1463], 0),
+                "sclA":         ([1120], 0),
+                "objB":         ([111, 45, -234], 1),
+                "subB":         ([42, 222, -131], 0),
+                "sclB":         ([112], 0),
+                "objC":         ([-547, -180, 119], 1),
+                "subC":         ([323, 291, 391], 0),
+                "sclC":         ([-546], 0),
+                "gyr_1":        ([4177, 2256, 1300], 0),
+                "gyr_2":        ([-8180, 4253, -4154], 0),
+                "par_pw":       ([0, -105, 83, -84], 1),
+                "tgt_1":        ([83, -84], 0),
+                "tgt_2":        ([72, -74], 0),
+                "prj_1":        ([0, 100, 550], 1),
+                "prj_2":        ([183, 41, 442], 1),
+                "par_smk":      ([0, -39, 608, 512], 1),
+                "tgt_smk":      ([511, 535], 0),
+                "prj_smk":      ([-34, 18, 264], 1),
+                "par_clip_pos": ([33, -46, 183, -444], 1),
+                "par_clip_neg": ([0, 12, -773, 1864], 1),
+                "par_smk180":   ([0, -503, -1, 19], 1),
+                "prj_smk180":   ([-77, 84, 198], 1),
+            }
+            if name not in py_golden:
+                ok = False
+                detail = f"missing golden vector for {name}"
+            else:
+                want, tol = py_golden[name]
+                ok = len(outs) == len(want) and max((abs(a - b) for a, b in zip(outs, want)), default=0) <= tol
+                detail = f"want {want} (tol <={tol} LSB)"
+        else:
+            ok = False
+            detail = f"unverified command 0x{cmd:02X}"
         status = "PASS" if ok else "FAIL"
         if not ok:
             failures += 1
@@ -1683,9 +1733,30 @@ end architecture;
                 raise
         print("Running USE_USER_ROM 0 -> 1 -> 0 switch test (real original DSP-1B)...")
         run_ghdl_cmd("ghdl -r --std=08 tb_switch -gROM_FILE=orig.vec --stop-time=50ms")
+        # Explicit per-command max absolute LSB tolerance for black-box oracle comparison.
+        # 0 = bit-exact; <=1 for trig/matrix/projection/parameter/msize(256 vs 257 quirk);
+        # <=4 for Distance (0x28: dist_neg 7071 vs 7068).
+        CMD_TOL = {
+            0x00: 0, 0x20: 0,
+            0x10: 0, 0x30: 0,
+            0x04: 1, 0x24: 1,
+            0x08: 0, 0x18: 0, 0x38: 0, 0x28: 4,
+            0x0C: 0, 0x2C: 0, 0x1C: 0, 0x3C: 0,
+            0x01: 0, 0x11: 0, 0x21: 0,
+            0x0D: 1, 0x1D: 1, 0x2D: 1,
+            0x03: 0, 0x13: 0, 0x23: 0,
+            0x0B: 0, 0x1B: 0, 0x2B: 0,
+            0x14: 0, 0x34: 0,
+            0x02: 1, 0x0E: 0, 0x1E: 0, 0x06: 1,
+            0x0F: 0, 0x2F: 1,
+        }
         orig_rows = (tmp / "orig.out").read_text().splitlines()
         exact = 0
         total = 0
+        failures = 0
+        if len(clean_rows) != len(suite) or len(orig_rows) != len(suite):
+            print(f"ERROR: row count mismatch clean={len(clean_rows)} orig={len(orig_rows)} suite={len(suite)}")
+            return 1
         for (name, cmd, _), cr, or_ in zip(suite, clean_rows, orig_rows):
             cp = cr.split()
             op = or_.split()
@@ -1693,19 +1764,25 @@ end architecture;
             o_cyc = int(op[1])
             c_words = [s16(int(x, 16)) for x in cp[2:]]
             o_words = [s16(int(x, 16)) for x in op[2:]]
-            diffs = [abs(a - b) for a, b in zip(c_words, o_words)]
-            maxd = max(diffs) if diffs else 0
+            tol = CMD_TOL.get(cmd, 0)
             total += 1
-            if c_words == o_words:
-                exact += 1
-                tag = "EXACT"
-            elif maxd <= 2:
-                tag = f"NEAR(max={maxd})"
+            if len(c_words) != len(o_words):
+                failures += 1
+                tag = "LEN_MISMATCH"
             else:
-                tag = f"DIFF(max={maxd})"
-            print(f"  [{tag:13s}] {name:14s} (0x{cmd:02X}) cyc={c_cyc:4d}/{o_cyc:4d} clean={c_words} orig={o_words}")
-        print(f"Black-box comparison summary: {exact}/{total} exact matches")
-        return 0
+                diffs = [abs(a - b) for a, b in zip(c_words, o_words)]
+                maxd = max(diffs) if diffs else 0
+                if maxd == 0:
+                    exact += 1
+                    tag = "EXACT"
+                elif maxd <= tol:
+                    tag = f"NEAR(max={maxd})"
+                else:
+                    failures += 1
+                    tag = f"FAIL(max={maxd}>{tol})"
+            print(f"  [{tag:15s}] {name:14s} (0x{cmd:02X}) cyc={c_cyc:4d}/{o_cyc:4d} clean={c_words} orig={o_words}")
+        print(f"Black-box comparison summary: {exact}/{total} exact matches, {failures} failures")
+        return 1 if failures else 0
 
 
 def main() -> int:
