@@ -894,16 +894,19 @@ def build_program() -> list[int]:
     store_b(R_R_HI)
     a.jcond(COND_CB, 1, "div32_sub")
 
-    # Compare R - D
+    # Compare R - D (high words first with plain SUB to avoid ALU_SBB's
+    # P==0xFFFF, CA==1 borrow-flag wrap where Q - 0xFFFF - 1 == Q leaves CB=0)
+    load_b(R_R_HI)
+    set_dp(R_D_HI)
+    a.op(alu=ALU_SUB, acc=ACC_B, p=P_RAM)
+    a.jcond(COND_CB, 1, "div32_next")   # R_R_HI < R_D_HI -> R < D
+    a.jcond(COND_ZB, 0, "div32_sub")    # R_R_HI > R_D_HI -> R > D (commit R - D)
     load_a(R_R_LO)
     set_dp(R_D_LO)
     a.op(alu=ALU_SUB, acc=ACC_A, p=P_RAM)
-    load_b(R_R_HI)
-    set_dp(R_D_HI)
-    a.op(alu=ALU_SBB, acc=ACC_B, p=P_RAM)
-    a.jcond(COND_CB, 1, "div32_next")
+    a.jcond(COND_CA, 1, "div32_next")   # R_R_HI == R_D_HI and R_R_LO < R_D_LO
     store_a(R_R_LO)
-    store_b(R_R_HI)
+    store_b(R_R_HI)                     # B == 0 here
     a.jp("div32_setq")
 
     a.label("div32_sub")

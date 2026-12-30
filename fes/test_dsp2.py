@@ -554,6 +554,11 @@ def build_suite() -> list[tuple[str, list[int], int]]:
         ("5_3", 5, 3),
         ("100k_7", 100000, 7),
         ("hi_3", 0xFFFFFFF6, 3),
+        ("0_ffff", 0, 0xFFFFFFFF),
+        ("max_max", 0xFFFFFFFF, 0xFFFFFFFF),
+        ("maxm1_max", 0xFFFFFFFE, 0xFFFFFFFF),
+        ("hi_ffff", 0xFFFFFFFF, 0xFFFF0001),
+        ("lt_ffff", 0x00010000, 0xFFFF0001),
         ("div0", 10, 0),
     ]:
         ins = [0x0B] + [(a32 >> s) & 0xFF for s in (0, 8, 16, 24)] + [(b32 >> s) & 0xFF for s in (0, 8, 16, 24)]
@@ -565,6 +570,7 @@ def build_suite() -> list[tuple[str, list[int], int]]:
         ("n10_3", 0xFFFFFFF6, 3),
         ("10_n3", 10, 0xFFFFFFFD),
         ("n10_n3", 0xFFFFFFF6, 0xFFFFFFFD),
+        ("min_1", 0x80000000, 1),
         ("div0", 10, 0),
     ]:
         ins = [0x0C] + [(a32 >> s) & 0xFF for s in (0, 8, 16, 24)] + [(b32 >> s) & 0xFF for s in (0, 8, 16, 24)]
@@ -1247,8 +1253,17 @@ def run_ghdl(original_path: Path | None) -> int:
         # Original DSP-2 hangs/wraps its counter on degenerate 0x05/0x06 count=0 and
         # 0x0D in_px=0 or out_px=0, and on 0x0B/0x0C div-by-zero it sets USF1=1 and
         # returns straight to cmd_wait (so reading 8 bytes would trigger opcode 0x00).
-        # Our clean DSP-2 handles all six safely in Python/--ghdl mode.
-        suite = [(n, i, o, e) for (n, i, o, e) in suite if n not in ("op05_c0", "op06_c0", "d_0to4", "d_4to0", "op0B_div0", "op0C_div0")]
+        # Black-box probing also shows original DSP-2 itself exhibits the uPD77C25
+        # SBB carry-wrap quirk on 0xFFFFxxxx divisors (e.g. 0/0xFFFFFFFF -> all 0xFF)
+        # and returns 0 for INT32_MIN/1; our clean DSP-2 returns exact arithmetic
+        # for all eleven cases in Python/--ghdl mode (op0B_hi_ffff still matches orig).
+        suite = [
+            (n, i, o, e) for (n, i, o, e) in suite
+            if n not in (
+                "op05_c0", "op06_c0", "d_0to4", "d_4to0", "op0B_div0", "op0C_div0",
+                "op0B_0_ffff", "op0B_max_max", "op0B_maxm1_max", "op0B_lt_ffff", "op0C_min_1",
+            )
+        ]
     with tempfile.TemporaryDirectory(prefix="dsp2_ghdl_") as tmpdir:
         tmp = Path(tmpdir)
         (tmp / "sim_ram.vhd").write_text(test_dsp1.SIM_RAM_VHD)
