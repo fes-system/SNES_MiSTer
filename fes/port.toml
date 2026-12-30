@@ -91,7 +91,7 @@ sizes = [8192, 10240]
 [[firmware.slots]]
 id = "snes_st010"
 required = false
-delivery = "mister-snes-chip"
+delivery = "mister-snes-chip-optional"
 
 [[firmware.slots.files]]
 role = "st010"
