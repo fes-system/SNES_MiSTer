@@ -815,10 +815,8 @@ def build_program() -> list[int]:
     mov(R_9_YBOT, R_H6)                  # monotonic hill-crest occlusion horizon
     a.label("c09_seg_lp")
     a.jcond(COND_RQM, 1, "c09_seg_lp")
-    a.op(src=SRC_DR, dst=DST_A)          # z (arms RQM=1 at cyc 1 for typ or 0x8000!)
+    a.op(src=SRC_DR, dst=DST_A)          # z (arms RQM=1 at cyc 1 for typ; z==0 is valid!)
     st_a(R_9_Z)
-    test_a()
-    a.jcond(COND_ZA, 1, "c09_end")
     # Update monotonic horizon y_bot = min(y_bot, h1 + z) while RQM=1 is already armed
     ld_a(R_H1)
     add_mem(R_9_Z)
@@ -828,9 +826,14 @@ def build_program() -> list[int]:
     a.jcond(COND_SB0, 1, "c09_yb_keep")
     mov(R_9_YBOT, T0)
     a.label("c09_yb_keep")
+    dp(R_C_8000)                         # preload DP = 0x8000 while waiting for typ
     lbl = uid("c09t")
     a.label(lbl); a.jcond(COND_RQM, 1, lbl)
-    a.op(src=SRC_DR, dst=DST_A)          # typ (arms RQM=1 for w2 or next z)
+    a.op(src=SRC_DRNF, dst=DST_A)        # typ without echoing 0x8000
+    a.op(src=SRC_A, dst=DST_TR, alu=ALU_XOR, acc=ACC_A, p=P_RAM)  # TR=typ, A=typ^0x8000
+    a.jcond(COND_ZA, 1, "done_ffff")     # typ == 0x8000 exits OP09 regardless of z!
+    a.op(src=SRC_DR, dst=DST_NON)        # arm RQM=1 at cyc 4 (<< 12 cyc!) for w2 or next z
+    a.op(src=SRC_TR, dst=DST_A)          # A = typ
     st_a(R_9_W7)                         # save typ (= scale for 5-word roadside objects)
     test_a()
     a.jcond(COND_ZA, 1, "c09_seg_lp")    # typ == 0x0000: empty segment
@@ -972,13 +975,6 @@ def build_program() -> list[int]:
     send_imm(0x0000)
     a.op(src=SRC_DR, dst=DST_NON)        # arm RQM=1 for next s0
     a.jp("c09_sp_lp")
-
-    a.label("c09_end")
-    # RQM=1 already armed by z (SRC_DR)
-    lbl = uid("c09end")
-    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
-    a.op(src=SRC_DRNF, dst=DST_A)        # consume 0x8000 (no response word emitted)
-    a.jp("done_ffff")
 
     # =======================================================================
     # OP01 / OP0D / OP0F / OP07 / OP10: unified road projection engine

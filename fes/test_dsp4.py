@@ -571,6 +571,45 @@ def build_suite():
     exp_r.extend([0x0020, 0x0001, 0x4190, 0x3030, 0x0000, 0xFFFF])
     tests.append(("OP09_ROADSIDE_5W", ops_r, exp_r, 0, orig_r))
 
+    # 7c. OP09 z == 0x0000 (valid horizon slice!), negative z, and (z != 0, typ == 0x8000) exit
+    ops_z = [("W", 0x0003), ("W", 0x0005), ("W", 0x0009)] + [("W", w) for w in hdr_r]
+    orig_z = list(ops_z)
+    exp_z = []
+    # z=0, typ=0 lowers y_bot to h1=0x39 without exiting
+    for lst in (ops_z, orig_z):
+        lst += [("W", 0x0000), ("W", 0x0000)]
+    # z=0, typ=0x4000 5-word roadside object -> border at 0x39, main at 0x2D
+    zseg = [("W", x) for x in (0x0000, 0x4000, 0x0020, 0xFFF0, 0x0008, 0x0004, 0x2000)]
+    ops_z += zseg
+    orig_z += zseg
+    add_sp(ops_z, orig_z, 0x0012, 0x0002, 0x0001, 7)
+    ops_z += [("W", 0x0000), ("W", 0x0000)]
+    orig_z += [("W", 0x0000), ("W", 0x0000)]
+    exp_z.extend([0x0001, 0x3965, 0x00EE, 0x0001, 0x2D65, 0x2012, 0x0000])
+    # z=0, typ=0x9000 car segment must NOT exit
+    zcseg = [("W", x) for x in (0x0000, 0x9000, 0x0000, 0x0033, 0x0020, 0x0010, 0x0010, 0x4000, 0x0030)]
+    ops_z += zcseg + [("R", 1), ("W", 0xFFF0), ("W", 0x3000)]
+    orig_z += zcseg + [("T", 30), ("R", 1), ("W", 0xFFF0), ("W", 0x3000)]
+    add_sp(ops_z, orig_z, 0x0030, 0xFFD0, 0x0000, 4)
+    ops_z += [("W", 0x0000), ("W", 0x0000)]
+    orig_z += [("W", 0x0000), ("W", 0x0000)]
+    exp_z.extend([0x0020, 0x0001, 0x1190, 0x3030, 0x0000])
+    # Non-zero z=0x0040 with typ=0x8000 MUST exit OP09 -> 0xFFFF
+    ops_z += [("W", 0x0040), ("W", 0x8000), ("R", 1)]
+    orig_z += [("W", 0x0040), ("W", 0x8000), ("T", 30), ("R", 1)]
+    exp_z.append(0xFFFF)
+    # Fresh OP09: negative z=0xFFF0 lowers y_bot to 0x29 -> border at 0x29, then (0, 0x8000) exits
+    for lst in (ops_z, orig_z):
+        lst += [("W", 0x0009)] + [("W", w) for w in hdr_r] + [("W", 0xFFF0), ("W", 0x0000)]
+    nseg = [("W", x) for x in (0x0040, 0x4000, 0x0020, 0xFFE7, 0x0000, 0x0000, 0x2000)]
+    ops_z += nseg
+    orig_z += nseg
+    add_sp(ops_z, orig_z, 0x0012, 0x0000, 0x0000, 7)
+    ops_z += [("W", 0x0000), ("W", 0x0000), ("W", 0x0000), ("W", 0x8000), ("R", 1)]
+    orig_z += [("W", 0x0000), ("W", 0x0000), ("W", 0x0000), ("W", 0x8000), ("T", 30), ("R", 1)]
+    exp_z.extend([0x0001, 0x2960, 0x00EE, 0x0001, 0x2060, 0x2012, 0x0000, 0xFFFF])
+    tests.append(("OP09_ZERO_NEG_Z", ops_z, exp_z, 0, orig_z))
+
     # 8. OP08 start word + 2-iteration DDA + termination
     def mk_i45(i39=0x0010, i41=0, i42=0, i43=0, i44=0):
         return (
@@ -1163,6 +1202,8 @@ def test_unpolled_tg3000_replay(prog: list[int], data: list[int]) -> int:
     r.uread(16, "l2_attr", 0x2034)
     assert r.poll_read("l2_done") == 0x0000
     r.uwrite(0x0000, 12, "end_l2")
+    r.uwrite(0x0000, 12, "z0_empty")
+    r.uwrite(0x0000, 12, "t0_empty")
     r.uwrite(0x0000, 12, "end_seg")
     r.uwrite(0x8000, 18, "8000")
     assert r.poll_read("ffff") == 0xFFFF
