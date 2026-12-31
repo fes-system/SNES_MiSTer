@@ -74,9 +74,19 @@ ids, each ending with the id of the upstream commit it came from. Commits on
     Run `python3 fes/dsp1_clean.py --check` to verify generated MIFs, and
     `python3 fes/test_dsp1.py` (optionally `--original /path/to/dsp1b.rom`)
     for Python/GHDL verification.
-  - **DSP-2, DSP-3, DSP-4 and ST010:** FES sends the user's own file of the
-    chip a cartridge has, on download index `0x80`, before the cartridge; it
-    refuses a game whose file is missing. No other game needs one.
+  - **DSP-2 (built-in clean program):** `fes/dsp2_clean.py`
+    (GPL-3.0-or-later) generates `rtl/chip/DSP/dsp2_clean_p.mif` and
+    `rtl/chip/DSP/dsp2_clean_d.mif` (analytical bitplane and nibble-swap
+    tables) from public command descriptions and black-box SNES bus
+    verification only. `DSPn.vhd` runs this built-in program by default when
+    `VER = "001"` and `USE_USER_ROM = '0'`. The `snes_dsp2` slot uses
+    `delivery = "mister-snes-chip-optional"`, so a user-supplied `dsp2.rom`
+    still overrides it. Run `python3 fes/dsp2_clean.py --check` and
+    `python3 fes/test_dsp2.py` (optionally `--original /path/to/dsp2.rom`)
+    to verify.
+  - **DSP-3, DSP-4 and ST010:** FES sends the user's own file of the chip a
+    cartridge has, on download index `0x80`, before the cartridge; it refuses
+    a game whose file is missing. No other game needs one.
 - CX4 table (`rtl/chip/CX4/cx4_table.mif`): written by `fes/cx4_table.py` from
   its formulas in place of upstream's `drom.mif`, a dump of the chip's table.
 - Sound CPU start-up program (`IPLROM` in `rtl/SMP.vhd`): upstream has a dump of

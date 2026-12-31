@@ -1680,6 +1680,12 @@ end architecture;
         mif_dir.mkdir(parents=True, exist_ok=True)
         (mif_dir / "dsp1_clean_p.mif").write_bytes((ROOT / "rtl/chip/DSP/dsp1_clean_p.mif").read_bytes())
         (mif_dir / "dsp1_clean_d.mif").write_bytes((ROOT / "rtl/chip/DSP/dsp1_clean_d.mif").read_bytes())
+        dsp2_mif = ROOT / "rtl/chip/DSP/dsp2_clean_p.mif"
+        if dsp2_mif.exists():
+            (mif_dir / "dsp2_clean_p.mif").write_bytes(dsp2_mif.read_bytes())
+        dsp2_dmif = ROOT / "rtl/chip/DSP/dsp2_clean_d.mif"
+        if dsp2_dmif.exists():
+            (mif_dir / "dsp2_clean_d.mif").write_bytes(dsp2_dmif.read_bytes())
         if not has_orig:
             synth_prog = list(prog_clean)
             synth_data = list(data_clean)
