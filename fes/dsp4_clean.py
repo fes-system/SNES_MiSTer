@@ -19,8 +19,9 @@ Implemented commands (16-bit DR dispatch, VER="011", DRC=0):
   - 0x0006: Read 16-word OAM high table
   - 0x0007: Secondary road projection (17 inputs, 6-word continuation loop)
   - 0x0008: HDMA window/edge generator (45 init words, 9-word loop)
-  - 0x0009: Viewport/object sprite projector (7-word header, 0x9000 segments,
-            2 sprite lists per segment: List 1 16x16 and List 2 8x8)
+  - 0x0009: Viewport/object sprite projector (7-word header, 0x9000 car/object
+            segments, 5-word roadside-object segments, 2 sprite lists per
+            segment: List 1 16x16 and List 2 8x8)
   - 0x000A: 4-lane signed-nibble linear interpolation * 48
   - 0x000B: OAM sprite emitter (Y visibility, 2P 16/band limit, X-MSB pack)
   - 0x000D: Road projection (21 inputs, same engine as 0x0001 without d[21])
@@ -797,13 +798,17 @@ def build_program() -> list[int]:
     a.jp("done_ffff")
 
     # =======================================================================
-    # OP09: viewport/object sprite projector (7-word hdr + 0x9000 segments)
+    # OP09: viewport/object sprite projector (7-word hdr + segments)
     #   Uses NEC uPD77C25 early RQM arming (SRC_DR) on every unpolled write so
     #   z->typ (13.4 cyc), w10->s0, and List1->List2 (12.0 cyc) never drop words.
-    #   Each 0x9000 segment has 2 0x0000-terminated lists:
+    #   Segment types:
+    #     typ == 0x0000: empty segment (0 extra words)
+    #     typ == 0x9000: 9-word car/object segment (w2..w8 -> ret_2a -> w9, w10)
+    #     other typ:     5-word roadside-object segment (w2..w6; typ = scale)
+    #   Each non-empty segment has 2 0x0000-terminated lists:
     #     List 1: 16x16 (R_OAM_SZ=2, border if y >= y_bot - 15)
     #     List 2:  8x8  (R_OAM_SZ=0, border if y >= y_bot - 7)
-    #   dy = mul_m(w4 + w9, w7); y_bot = min(y_bot, h1 + z) monotonic
+    #   y_bot = min(y_bot, h1 + z) monotonic
     # =======================================================================
     a.label("cmd_09")
     read_seq(R_H0, 7, end_rqm=True)       # leaves RQM=1 armed for first z
@@ -826,8 +831,37 @@ def build_program() -> list[int]:
     lbl = uid("c09t")
     a.label(lbl); a.jcond(COND_RQM, 1, lbl)
     a.op(src=SRC_DR, dst=DST_A)          # typ (arms RQM=1 for w2 or next z)
+    st_a(R_9_W7)                         # save typ (= scale for 5-word roadside objects)
     test_a()
-    a.jcond(COND_ZA, 1, "c09_seg_lp")
+    a.jcond(COND_ZA, 1, "c09_seg_lp")    # typ == 0x0000: empty segment
+    sub_imm_a(0x9000)
+    a.jcond(COND_ZA, 1, "c09_car")       # typ == 0x9000: 9-word car/object segment
+    # 5-word roadside-object segment (02:d934/d988/d9dd/da11/dc98):
+    #   w2, w3, w4, w5, w6 -> dx = mul_m(w4, typ) - w2, dy = mul_m(w5, typ) + w3, attr_base = w6
+    lbl = uid("c09r2")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DR, dst=DST_A); st_a(R_9_W6)   # w2 (arms RQM=1 for w3)
+    lbl = uid("c09r3")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DR, dst=DST_A); st_a(R_9_W4)   # w3 (arms RQM=1 for w4)
+    lbl = uid("c09r4")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DR, dst=DST_K)                 # K = w4 (arms RQM=1 for w5)
+    ld_a(R_9_W7); a.op(src=SRC_A, dst=DST_L)    # L = typ (scale; kept in L for w5 too!)
+    a.ld(DST_A, 0); a.op(alu=ALU_OR, acc=ACC_A, p=P_M)
+    sub_mem(R_9_W6); st_a(R_9_DX)               # dx = mul_m(w4, typ) - w2
+    lbl = uid("c09r5")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DR, dst=DST_K)                 # K = w5 (arms RQM=1 for w6; L is still typ!)
+    a.ld(DST_A, 0); a.op(alu=ALU_OR, acc=ACC_A, p=P_M)
+    add_mem(R_9_W4); st_a(R_9_DY)               # dy = mul_m(w5, typ) + w3
+    lbl = uid("c09r6")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DR, dst=DST_A); st_a(R_9_W10)  # w6 = attr_base (arms RQM=1 for List 1 s0!)
+    st_imm(R_9_LIST, 0)                         # start List 1 (16x16)
+    a.jp("c09_sp_lp")
+
+    a.label("c09_car")
     # Read w2, w3, w4, w5, w6, w7 with early-armed SRC_DR (2 cyc/w)
     for dst_mem in (None, None, R_9_W4, None, R_9_W6, R_9_W7):
         lbl = uid("c09w")

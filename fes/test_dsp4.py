@@ -508,6 +508,69 @@ def build_suite():
     ] + [0] * 15 + [0xFFFF]
     tests.append(("OP09_2LIST_MULTISEG_06", ops_9, exp_9, 0, ops_9_orig))
 
+    # 7b. OP09 5-word roadside-object segments (typ != 0 and typ != 0x9000):
+    #     Tests positive/negative w2..w5, typ=0x4000/0x2000/0x7FFF/0x0001,
+    #     List 1 (16x16) + List 2 (8x8), empty typ=0 y_bot update + border trigger,
+    #     and a mixed 0x9000 car segment in the same OP09 call.
+    def add_sp(ops_l, orig_l, s0, s1, s2, nread):
+        ops_l += [("W", s0), ("W", s1), ("W", s2), ("R", nread)]
+        orig_l += [("W", s0), ("W", s1), ("W", s2), ("T", 150), ("R", nread)]
+
+    hdr_r = [0x0080, 0x0039, 0x0005, 0x0007, 0x0100, 0x0004, 0x006C]
+    ops_r = [("W", 0x0003), ("W", 0x0005), ("W", 0x0009)] + [("W", w) for w in hdr_r]
+    orig_r = list(ops_r)
+    exp_r = []
+    road_cases = [
+        # (z, typ, w2, w3, w4, w5, w6, s1_tuple, s2_tuple, exp_words)
+        (0x0040, 0x4000, 0x0020, 0x0008, 0x0008, 0x0004, 0x2000,
+         (0x0012, 0x0002, 0x0001), (0x0034, 0x0003, 0x0002),
+         [0x0001, 0x4565, 0x2012, 0x0000, 0x0001, 0x4666, 0x2034, 0x0000]),
+        (0x0040, 0x2000, 0x0020, 0x0008, 0x0040, 0x0020, 0x2000,
+         (0x0012, 0x0002, 0x0001), None,
+         [0x0001, 0x4B71, 0x2012, 0x0000]),
+        (0x0040, 0x7FFF, 0x0020, 0x0008, 0x0010, 0x0008, 0x2000,
+         (0x0012, 0x0002, 0x0001), None,
+         [0x0001, 0x4A70, 0x2012, 0x0000]),
+        (0x0040, 0x4000, 0xFFF0, 0xFFF8, 0xFFE0, 0xFFF0, 0x3000,
+         (0x0012, 0x0002, 0x0001), None,
+         [0x0001, 0x2B81, 0x3012, 0x0000]),
+        (0x0040, 0x0001, 0x0020, 0x0008, 0x7FFF, 0x7FFF, 0x2000,
+         (0x0012, 0x0002, 0x0001), None,
+         [0x0001, 0x4361, 0x2012, 0x0000]),
+    ]
+    for z, typ, w2, w3, w4, w5, w6, sp1, sp2, exp_w in road_cases:
+        seg_w = [("W", x) for x in (z, typ, w2, w3, w4, w5, w6)]
+        ops_r += seg_w
+        orig_r += seg_w
+        add_sp(ops_r, orig_r, sp1[0], sp1[1], sp1[2], 4)
+        ops_r.append(("W", 0x0000))
+        orig_r.append(("W", 0x0000))
+        if sp2 is not None:
+            add_sp(ops_r, orig_r, sp2[0], sp2[1], sp2[2], 4)
+        ops_r.append(("W", 0x0000))
+        orig_r.append(("W", 0x0000))
+        exp_r.extend(exp_w)
+    # Empty typ=0 segment lowers monotonic y_bot to min(0x6C, 0x39 + 0x18) = 0x51
+    for lst in (ops_r, orig_r):
+        lst += [("W", 0x0018), ("W", 0x0000)]
+    # Border-triggered 5-word segment (y = 0x39 + 0x0A = 0x43 >= 0x51 - 15 = 0x42)
+    bseg = [("W", x) for x in (0x0030, 0x4000, 0x0020, 0x000A, 0x0000, 0x0000, 0x2000)]
+    ops_r += bseg
+    orig_r += bseg
+    add_sp(ops_r, orig_r, 0x0012, 0x0000, 0x0000, 7)
+    ops_r += [("W", 0x0000), ("W", 0x0000)]
+    orig_r += [("W", 0x0000), ("W", 0x0000)]
+    exp_r.extend([0x0001, 0x5160, 0x00EE, 0x0001, 0x4360, 0x2012, 0x0000])
+    # Mixed 0x9000 car segment in the same OP09 call (y = 0x39 + 0x08 = 0x41 < 0x42, no border)
+    cseg = [("W", x) for x in (0x0028, 0x9000, 0x0000, 0x0033, 0x0020, 0x0010, 0x0010, 0x4000, 0x0030)]
+    ops_r += cseg + [("R", 1), ("W", 0xFFF0), ("W", 0x3000)]
+    orig_r += cseg + [("T", 30), ("R", 1), ("W", 0xFFF0), ("W", 0x3000)]
+    add_sp(ops_r, orig_r, 0x0030, 0x0000, 0x0000, 4)
+    ops_r += [("W", 0x0000), ("W", 0x0000), ("W", 0x0000), ("W", 0x8000), ("R", 1)]
+    orig_r += [("W", 0x0000), ("W", 0x0000), ("W", 0x0000), ("W", 0x8000), ("T", 30), ("R", 1)]
+    exp_r.extend([0x0020, 0x0001, 0x4190, 0x3030, 0x0000, 0xFFFF])
+    tests.append(("OP09_ROADSIDE_5W", ops_r, exp_r, 0, orig_r))
+
     # 8. OP08 start word + 2-iteration DDA + termination
     def mk_i45(i39=0x0010, i41=0, i42=0, i43=0, i44=0):
         return (
@@ -1065,6 +1128,40 @@ def test_unpolled_tg3000_replay(prog: list[int], data: list[int]) -> int:
     assert r.poll_read("l1_done") == 0x0000
     # List 1 end -> List 2 end (02:de7d: STZ; STZ back-to-back = 12 cyc!) -> seg end -> 8000
     r.uwrite(0x0000, 12, "end_l1")
+    r.uwrite(0x0000, 12, "end_l2")
+    r.uwrite(0x0000, 12, "end_seg")
+    r.uwrite(0x8000, 18, "8000")
+    assert r.poll_read("ffff") == 0xFFFF
+
+    # 5b. OP09 5-word roadside-object segment (02:d934..d985 / 02:d9dd..da10)
+    r = StrictReplay("OP09_roadside_5w")
+    r.poll_write(0x0009)
+    hdr_r = [0x0080, 0x0039, 0x0005, 0x0007, 0x0100, 0x0004, 0x006C]
+    r.uwrite(hdr_r[0], 18, "h0")
+    for i, w in enumerate(hdr_r[1:], 1):
+        r.uwrite(w, 12, f"h{i}")
+    r.uwrite(0x0040, 20, "z")
+    r.uwrite(0x4000, 20, "typ_scale")
+    r.uwrite(0x0020, 20, "w2")
+    r.uwrite(0x0008, 16, "w3")
+    r.uwrite(0x0008, 16, "w4")
+    r.uwrite(0x0004, 26, "w5")
+    r.uwrite(0x2000, 20, "w6")
+    r.uwrite(0x0012, 12, "l1_s0")
+    r.uwrite(0x0002, 12, "l1_s1")
+    r.uwrite(0x0001, 12, "l1_s2")
+    assert r.poll_read("l1_flag") == 0x0001
+    r.uread(16, "l1_yx", 0x4565)
+    r.uread(16, "l1_attr", 0x2012)
+    assert r.poll_read("l1_done") == 0x0000
+    r.uwrite(0x0000, 12, "end_l1")
+    r.uwrite(0x0034, 12, "l2_s0")
+    r.uwrite(0x0003, 12, "l2_s1")
+    r.uwrite(0x0002, 12, "l2_s2")
+    assert r.poll_read("l2_flag") == 0x0001
+    r.uread(16, "l2_yx", 0x4666)
+    r.uread(16, "l2_attr", 0x2034)
+    assert r.poll_read("l2_done") == 0x0000
     r.uwrite(0x0000, 12, "end_l2")
     r.uwrite(0x0000, 12, "end_seg")
     r.uwrite(0x8000, 18, "8000")
