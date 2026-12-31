@@ -805,7 +805,7 @@ def build_suite():
             if cnt > 0:
                 cp = mul_m(d[10], sc)
                 tv1 = s16(v1 + raw - (pp - cp))
-                tv2 = (d[8] + 0x0100 if d[8] >= 0x0100 else d[8]) + o1
+                tv2 = s16((d[8] + 0x0100 if d[8] >= 0x0100 else d[8]) - (d[7] & 0xFF00) + o1)
                 d1 = dda_q14(v1 + v1_off, tv1 + v1_off, raw)
                 d2 = dda_q14(v2, tv2, raw)
                 for i in range(cnt):
@@ -880,6 +880,143 @@ def build_suite():
     exp_8s += [0x0000]
     ops_8s_orig = ops_8s[:-1] + [("T", 50), ("R", 1)]
     tests.append(("OP08_SCALE_INIT36", ops_8s, exp_8s, 1, ops_8s_orig))
+
+    # 13a. OP01 negative d[7] (crossing 0 via X_vel) and d[7]=0x012C val2 page offset
+    d_n7 = list(base_op01)
+    d_n7[7] = 0xFFEC
+    d_n7[14] = 0x0040
+    d_n7[15] = 0x7FFF
+    s_n7 = [None, (0x5A00, 0, 0, 0), (0x4400, 0, 0, 0)]
+    exp_n7 = q01_ref(d_n7, s_n7)
+    ops_n7 = (
+        [("W", 0x0001)] + [("W", w) for w in d_n7] + [("R", 5 + 1 * 3)]
+        + [("W", w) for w in (0x5A00, 0, 0, 0)] + [("R", 5 + 15 * 3)]
+        + [("W", w) for w in (0x4400, 0, 0, 0)] + [("R", 5 + 8 * 3)]
+        + [("W", 0x8000), ("R", 1)]
+    )
+    ops_n7_orig = ops_n7[:-1] + [("T", 50), ("R", 1)]
+    tests.append(("OP01_D7_NEG_VAL2", ops_n7, exp_n7 + [0xFFFF], 1, ops_n7_orig))
+
+    d_p3 = list(base_op01)
+    d_p3[7] = 0x012C
+    d_p3[15] = 0x7FFF
+    s_p3 = [None, (0x5A00, 0, 0, 0), (0x4400, 0, 0, 0)]
+    exp_p3 = q01_ref(d_p3, s_p3)
+    ops_p3 = (
+        [("W", 0x0001)] + [("W", w) for w in d_p3] + [("R", 5 + 1 * 3)]
+        + [("W", w) for w in (0x5A00, 0, 0, 0)] + [("R", 5 + 15 * 3)]
+        + [("W", w) for w in (0x4400, 0, 0, 0)] + [("R", 5 + 8 * 3)]
+        + [("W", 0x8000), ("R", 1)]
+    )
+    ops_p3_orig = ops_p3[:-1] + [("T", 50), ("R", 1)]
+    tests.append(("OP01_D7_POS300_VAL2", ops_p3, exp_p3 + [0xFFFF], 1, ops_p3_orig))
+
+    # 13b. OP07 negative d[7] + varying transient d[16] across 4 segments
+    def q07_ref(d, segs):
+        py = s16(d[2]); d3 = s16(d[3]); xa = u16(d[9]); pp = s16(d[10])
+        v1 = s16(d[4] - d[5]); v2 = s16(d[8] << 1)
+        out = []
+        for sc, d12, d13, d14, d15, d16 in segs:
+            o1 = s16(d14 + mul_m(d15, sc))
+            o3 = s16(d12 + mul_m(d13, sc))
+            raw = py - o3
+            cnt = max(0, raw)
+            clip = 0
+            if cnt > 0 and o3 < d3:
+                clip = d3 - o3
+                cnt = max(0, py - d3)
+            out += [u16(o1), u16(o3), u16(cnt)]
+            if cnt > 0:
+                cp = mul_m(d[10], sc)
+                tv1 = s16(v1 + raw - (pp - cp))
+                tv2 = s16((d[8] + 0x0100 if d[8] >= 0x0100 else d[8]) - (d[7] & 0xFF00) + o1)
+                d1 = dda_q14(v1 + s16(d16), tv1 + s16(d16), raw)
+                d2 = dda_q14(v2, tv2, raw)
+                for i in range(cnt):
+                    out += [u16(xa - 4 * i), u16(d1[clip + i] - clip), u16(clamp_u8(d2[clip + i], 0, 0x0380))]
+                xa = u16(xa - 4 * cnt)
+                v1 = tv1; v2 = tv2; pp = cp; py = d3 if clip > 0 else o3
+        return out
+
+    d7_base = [
+        0x0000, 0x0033, 0x0033, 0xFFCB, 0x00BF, 0x00DC, 0x0010, 0xFFEC,
+        0x0180, 0x0300, 0x00C0, 0x457B, 0x0030, 0x0000, 0x0000, 0x0000, 0x0008,
+    ]
+    segs_07 = [
+        (0x457B, 0x0030, 0x0000, 0x0000, 0x0000, 0x0008),
+        (0x3000, 0x002B, 0x0000, 0x0000, 0x0000, 0x0004),
+        (0x2500, 0x0026, 0x0000, 0x0000, 0x0000, 0xFFF8),
+        (0x2000, 0x0022, 0x0000, 0x0000, 0x0000, 0x0000),
+    ]
+    ops_07t = [("W", 0x0007)] + [("W", w) for w in d7_base] + [("R", 3 + 3 * 3)]
+    for sc, d12, d13, d14, d15, d16 in segs_07[1:]:
+        n_rows = {0x3000: 5, 0x2500: 5, 0x2000: 4}[sc]
+        ops_07t += [("W", w) for w in (sc, d12, d13, d14, d15, d16)] + [("R", 3 + n_rows * 3)]
+    exp_07t = q07_ref(d7_base, segs_07)
+    tests.append(("OP07_10_D7_TRANSIENT_D16", ops_07t, exp_07t, 1, ops_07t))
+
+    # 13c. OP08 N==0 slice must still update L1/R1 and L2/R2 targets
+    i45_n0 = mk_i45(i39=0x0000)
+    lp_n0 = [0x4000, 0, 0x0033, 0x0010, 0x0033, 0x0040, 0x0050, 0x0060, 0x0070]
+    lp_n1 = [0x0000, 0, 0x002F, 0x0010, 0x002E, 0, 0, 0, 0]
+    ops_8n0 = [("W", 0x0008)] + [("W", w) for w in i45_n0] + [("R", 1)]
+    ops_8n0 += [("W", w) for w in lp_n0] + [("R", 2)]
+    ops_8n0 += [("W", w) for w in lp_n1] + [("R", 1 + 2 * 4 + 1 + 2 * 5), ("W", 0x8000), ("R", 1)]
+    b1l_n0 = dda_q14(0x91, 0x71, 4, pre_step=True)
+    b1r_n0 = dda_q14(0x97, 0x6F, 4, pre_step=True)
+    b2l_n0 = dda_q14(0xA1, 0x71, 5, pre_step=True)
+    b2r_n0 = dda_q14(0xA7, 0x6F, 5, pre_step=True)
+    exp_8n0 = [0x7F81, 0x0000, 0x0000, 4]
+    for i in range(4):
+        lv = 0x71 if i == 3 else b1l_n0[i]
+        rv = 0x6F if i == 3 else b1r_n0[i]
+        exp_8n0 += [0x035C - 4 * i, (rv << 8) | lv]
+    exp_8n0 += [5]
+    for i in range(5):
+        lv = 0x71 if i == 4 else b2l_n0[i]
+        rv = 0x6F if i == 4 else b2r_n0[i]
+        exp_8n0 += [0x035E - 4 * i, (rv << 8) | lv]
+    exp_8n0 += [0x0000]
+    ops_8n0_orig = ops_8n0[:-1] + [("T", 50), ("R", 1)]
+    tests.append(("OP08_FIRST_N0_STATE", ops_8n0, exp_8n0, 1, ops_8n0_orig))
+
+    # 13d. OP09 attr = w10 + s0 (carry + flip) and List 1/2 left X-clip using h3
+    ops_9x = [("W", 0x0003), ("W", 0x0005), ("W", 0x0009)] + [("W", w) for w in hdr_r]
+    orig_9x = list(ops_9x)
+    # 5-word roadside segment: w2=0x80 -> dx=-0x80 -> x=s2; y=0x39+0x08=0x41; w6=0x20FF
+    for lst in (ops_9x, orig_9x):
+        lst += [("W", x) for x in (0x0040, 0x4000, 0x0080, 0x0008, 0x0000, 0x0000, 0x20FF)]
+    add_sp(ops_9x, orig_9x, 0x0012, 0x0000, 0xFFF7, 1)  # List1 x=-9 -> clipped (h3=7)
+    add_sp(ops_9x, orig_9x, 0x0012, 0x0000, 0xFFF8, 4)  # List1 x=-8 -> emits, attr=0x2111
+    ops_9x.append(("W", 0x0000)); orig_9x.append(("W", 0x0000))
+    add_sp(ops_9x, orig_9x, 0x0012, 0x0000, 0xFFFF, 1)  # List2 x=-1 -> clipped (h3=7)
+    add_sp(ops_9x, orig_9x, 0x0012, 0x0000, 0x0000, 4)  # List2 x=0  -> emits, attr=0x2111
+    ops_9x.append(("W", 0x0000)); orig_9x.append(("W", 0x0000))
+    # 5-word roadside segment: w6=0x6000, s0=0x4012 -> attr=0xA012
+    for lst in (ops_9x, orig_9x):
+        lst += [("W", x) for x in (0x0040, 0x4000, 0x0000, 0x0008, 0x0000, 0x0000, 0x6000)]
+    add_sp(ops_9x, orig_9x, 0x4012, 0x0000, 0x0000, 4)  # List1 x=0x80 -> emits, attr=0xA012
+    ops_9x += [("W", 0x0000), ("W", 0x0000)]
+    orig_9x += [("W", 0x0000), ("W", 0x0000)]
+    # 0x9000 car segment: w10=0x30FF, s0=0x0012 -> attr=0x3111
+    car_x = [("W", x) for x in (0x0028, 0x9000, 0x0000, 0x0033, 0x0020, 0x0010, 0x0010, 0x4000, 0x0030)]
+    ops_9x += car_x + [("R", 1), ("W", 0xFFF0), ("W", 0x30FF)]
+    orig_9x += car_x + [("T", 30), ("R", 1), ("W", 0xFFF0), ("W", 0x30FF)]
+    add_sp(ops_9x, orig_9x, 0x0012, 0x0000, 0x0000, 4)  # List1 x=0x90, y=0x41, attr=0x3111
+    ops_9x += [("W", 0x0000), ("W", 0x0000), ("W", 0x0000), ("W", 0x8000), ("R", 1), ("W", 0x0006), ("R", 16)]
+    orig_9x += [("W", 0x0000), ("W", 0x0000), ("W", 0x0000), ("W", 0x8000), ("T", 30), ("R", 1), ("W", 0x0006), ("T", 30), ("R", 16)]
+    exp_9x = [
+        0x0000,
+        0x0001, 0x41F8, 0x2111, 0x0000,
+        0x0000,
+        0x0001, 0x4100, 0x2111, 0x0000,
+        0x0001, 0x4180, 0xA012, 0x0000,
+        0x0020,
+        0x0001, 0x4190, 0x3111, 0x0000,
+        0xFFFF,
+        0x00A3,
+    ] + [0] * 15
+    tests.append(("OP09_ATTR_ADD_XCLIP", ops_9x, exp_9x, 0, orig_9x))
 
     return tests
 
