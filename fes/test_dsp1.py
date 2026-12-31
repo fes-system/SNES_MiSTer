@@ -1686,7 +1686,7 @@ end architecture;
         dsp2_dmif = ROOT / "rtl/chip/DSP/dsp2_clean_d.mif"
         if dsp2_dmif.exists():
             (mif_dir / "dsp2_clean_d.mif").write_bytes(dsp2_dmif.read_bytes())
-        for fn in ("st010_clean_p.mif", "st010_clean_d.mif"):
+        for fn in ("dsp4_clean_p.mif", "dsp4_clean_d.mif", "st010_clean_p.mif", "st010_clean_d.mif"):
             src = ROOT / "rtl/chip/DSP" / fn
             if src.exists():
                 (mif_dir / fn).write_bytes(src.read_bytes())

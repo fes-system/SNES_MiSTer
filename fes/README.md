@@ -94,7 +94,17 @@ ids, each ending with the id of the upstream commit it came from. Commits on
     still overrides it. Run `python3 fes/st010_clean.py --check` and
     `python3 fes/test_st010.py` (optionally `--original /path/to/st010.rom`)
     to verify.
-  - **DSP-3 and DSP-4:** FES sends the user's own file of the chip a
+  - **DSP-4 (built-in clean program):** `fes/dsp4_clean.py`
+    (GPL-3.0-or-later) generates `rtl/chip/DSP/dsp4_clean_p.mif` and
+    `rtl/chip/DSP/dsp4_clean_d.mif` (analytical reciprocal table) from 65C816
+    caller analysis of *Top Gear 3000* and black-box external bus probing
+    only. `DSPn.vhd` runs this built-in program by default when `VER = "011"`
+    and `USE_USER_ROM = '0'`. The `snes_dsp4` slot uses
+    `delivery = "mister-snes-chip-optional"`, so a user-supplied `dsp4.rom`
+    still overrides it. Run `python3 fes/dsp4_clean.py --check` and
+    `python3 fes/test_dsp4.py` (optionally `--original /path/to/dsp4.rom`)
+    to verify.
+  - **DSP-3:** FES sends the user's own file of the chip a
     cartridge has, on download index `0x80`, before the cartridge; it refuses
     a game whose file is missing. No other game needs one.
 - CX4 table (`rtl/chip/CX4/cx4_table.mif`): written by `fes/cx4_table.py` from
