@@ -71,23 +71,13 @@ def ref_op11(a: int, b: int, c: int, d: int) -> int:
     return res
 
 
-def ref_op0f_shade(w0: int, e6: int) -> int:
-    w0 &= 0xFFFF
-    e6 &= 0xFFFF
-    if w0 == 0:
-        return e6
-    sw = s16(w0)
-    t = sw >> 10
-    if sw > 0 and t == 0:
-        t = 1
-    elif w0 == 0x8001:
-        t = -31
+def ref_op0f_shade(w0: int, w1: int, e6: int) -> int:
+    """OP0F/OP10 per-channel Q15 RGB555 fog lerp: e6_m + mul_m((w1 & m) - e6_m, w0)."""
     out = 0
-    for sh in (10, 5, 0):
-        c0 = (w0 >> sh) & 0x1F
-        c1 = (e6 >> sh) & 0x1F
-        ch = ((c0 * t + c1 * (32 - t)) >> 5) & 0x1F
-        out |= ch << sh
+    for mask in (0x001F, 0x03E0, 0x7C00):
+        c_fog = e6 & mask
+        c_src = w1 & mask
+        out |= (c_fog + mul_m(c_src - c_fog, w0)) & mask
     return out
 
 
@@ -176,7 +166,8 @@ class DSP4Sim:
         op_brch = (ins >> 13) & 0x1FF
 
         m, n = self._mn()
-        ram_a = self.ram[self.dp & 0xFF]
+        old_dp = self.dp & 0xFF
+        ram_a = self.ram[old_dp]
         rom_q = self.data[self.rp & 0x3FF]
         sgn = 0x8000 ^ (0xFFFF if self.flags[0][5] else 0)
         src_map = {
@@ -292,7 +283,7 @@ class DSP4Sim:
             elif op_dst == 0xE:
                 self.trb = op_id
             elif op_dst == 0xF:
-                self.ram[self.dp & 0xFF] = op_id
+                self.ram[old_dp] = op_id
 
         if op_instr == 1:
             self.sp = (self.sp - 1) & 3
@@ -333,25 +324,28 @@ class DSP4Sim:
         self.pc = next_pc
         self.steps += 1
 
-    def wait_rqm(self, max_cyc: int = 50000):
+    def wait_rqm(self, max_cyc: int = 50000) -> int:
+        c = 0
         for _ in range(max_cyc):
             if self.rqm == 1:
-                return
+                return c
             self.step()
+            c += 1
         raise TimeoutError(f"Timed out waiting for RQM=1 at pc={self.pc:#x}")
 
-    def write_word(self, val: int):
-        self.wait_rqm()
+    def write_word(self, val: int) -> int:
+        c = self.wait_rqm()
         self.dr = val & 0xFFFF
         self.rqm = 0
         self.step()
+        return c
 
-    def read_word(self) -> int:
-        self.wait_rqm()
+    def read_word(self) -> tuple[int, int]:
+        c = self.wait_rqm()
         v = self.dr
         self.rqm = 0
         self.step()
-        return v
+        return v, c
 
     def run_seq(self, ops: list[tuple[str, int]]) -> list[int]:
         out = []
@@ -359,7 +353,9 @@ class DSP4Sim:
             if kind == "W":
                 self.write_word(val)
             elif kind == "R":
-                out.extend(self.read_word() for _ in range(val))
+                for _ in range(val):
+                    v, _c = self.read_word()
+                    out.append(v)
             elif kind == "T":
                 for _ in range(val):
                     self.step()
@@ -445,21 +441,59 @@ def build_suite():
             exp_cap += [0x0000]
     tests.append(("OP03_0E_BANDCAP", ops_cap, exp_cap, 0, None))
 
-    # 7. OP09 viewport sprite projector (border + main + clip + end + OP06=0x000A)
+    # 7. OP09 viewport sprite projector:
+    #    - 2 segments + empty typ=0 skipped segment
+    #    - non-empty List 1 (16x16) and List 2 (8x8)
+    #    - non-zero w9 (+0x10, -0x10)
+    #    - y_bot = min(h6, h1 + z) both z < h6 and z >= h6
+    #    - border sprites in List 1 (y >= y_bot - 15) and List 2 (y >= y_bot - 7)
+    #    - OP06 OAM high table verification
     hdr0 = [0x003C, 0x0039, 0x0000, 0x0000, 0x0078, 0x0004, 0x006C]
-    seg = [0x006C, 0x9000, 0x0010, 0x0033, 0x0033, 0x0040, 0x0040, 0x1D4C, 0x0040, 0x0005, 0x1002]
+    seg1 = [0x006C, 0x9000, 0x0010, 0x0033, 0x0033, 0x0040, 0x0040, 0x1D4C, 0x0040, 0x0005, 0x1002]
+    # Seg 1: dy = mul_m(0x33+5, 0x1D4C) = 0x0C, dx = 0, y_bot = min(0x6C, 0x39+0x6C) = 0x6C
     ops_9 = [("W", 0x000E), ("W", 0x0005), ("W", 0x0009)]
-    ops_9 += [("W", w) for w in hdr0 + seg[:9]]
-    ops_9 += [("R", 1), ("W", seg[9]), ("W", seg[10])]
-    # Sprite 1: border + main (y=0x65 >= 0x6C-15=0x5D)
+    ops_9 += [("W", w) for w in hdr0 + seg1[:9]]
+    ops_9 += [("R", 1), ("W", seg1[9]), ("W", seg1[10])]
+    # List 1 sprite 1: border + main (y=0x39+0x0C+0x20=0x65 >= 0x6C-15=0x5D)
     ops_9 += [("W", 0x0010), ("W", 0x0020), ("W", 0x0030), ("R", 7)]
-    # Sprite 2: clipped (x=0x3C+0x60=0x9C > 0x78)
+    # List 1 sprite 2: clipped (x=0x3C+0x60=0x9C > 0x78)
     ops_9 += [("W", 0x0010), ("W", 0x0010), ("W", 0x0060), ("R", 1)]
-    # End segment + end OP09 (real DSP-4 expects 0000 [end list1], 0000 [end list2], 0000 [end seg], 8000)
-    ops_9 += [("W", 0x0000), ("W", 0x0000), ("W", 0x0000), ("W", 0x8000), ("W", 0x0006), ("R", 17)]
+    # End List 1, then List 2 sprite (8x8): y=0x39+0x0C+0x20=0x65 >= 0x6C-7=0x65 -> border + main!
+    ops_9 += [("W", 0x0000), ("W", 0x0020), ("W", 0x0020), ("W", 0x0008), ("R", 7)]
+    # End List 2, empty typ=0 segment lowers monotonic y_bot to min(0x6C, 0x39+0x20)=0x59!
+    ops_9 += [("W", 0x0000), ("W", 0x0020), ("W", 0x0000)]
+    seg2 = [0x0028, 0x9000, 0x0000, 0x0033, 0x0020, 0x0010, 0x0010, 0x4000, 0x0030, 0xFFF0, 0x3000]
+    # Seg 2: ret_2a=0x20, dx=0x10, dy=mul_m(0x20-0x10, 0x4000)=0x08; y_bot stays 0x59 (< 0x39+0x28=0x61)
+    ops_9 += [("W", w) for w in seg2[:9]]
+    ops_9 += [("R", 1), ("W", seg2[9]), ("W", seg2[10])]
+    # List 1 sprite (16x16): x=0x3C+0x10+0=0x4C, y=0x39+0x08+0x10=0x51 >= 0x59-15=0x4A -> border + main!
+    ops_9 += [("W", 0x0030), ("W", 0x0010), ("W", 0x0000), ("R", 7)]
+    # End List 1, List 2 sprite (8x8): y=0x39+0x08+0x14=0x55 >= 0x59-7=0x52 -> border + main!
+    ops_9 += [("W", 0x0000), ("W", 0x0040), ("W", 0x0014), ("W", 0x0004), ("R", 7)]
+    # End List 2, End OP09 (0000, 8000), then OP06
+    ops_9 += [("W", 0x0000), ("W", 0x0000), ("W", 0x8000), ("W", 0x0006), ("R", 17)]
     ops_9_orig = ops_9[:-2] + [("T", 50), ("W", 0x0006), ("R", 17)]
-    exp_9 = [0x0000, 0x0001, 0x6C6C, 0x00EE, 0x0001, 0x656C, 0x1012, 0x0000, 0x0000, 0x000A] + [0] * 15 + [0xFFFF]
-    tests.append(("OP09_BORDER_CLIP_06", ops_9, exp_9, 0, ops_9_orig))
+    # OAM high table:
+    #   spr0 (L1 border):    sz=2, x=0x6C (msb=0) -> 2 << 0
+    #   spr1 (L1 main):      sz=2, x=0x6C (msb=0) -> 2 << 2
+    #   spr2 (L2 border):    sz=0, x=0x44 (msb=0) -> 0 << 4
+    #   spr3 (L2 main):      sz=0, x=0x44 (msb=0) -> 0 << 6
+    #   spr4 (S2 L1 border): sz=2, x=0x4C (msb=0) -> 2 << 8
+    #   spr5 (S2 L1 main):   sz=2, x=0x4C (msb=0) -> 2 << 10
+    #   spr6 (S2 L2 border): sz=0, x=0x50 (msb=0) -> 0 << 12
+    #   spr7 (S2 L2 main):   sz=0, x=0x50 (msb=0) -> 0 << 14
+    #   -> 0x0A0A
+    exp_9 = [
+        0x0000,
+        0x0001, 0x6C6C, 0x00EE, 0x0001, 0x656C, 0x1012, 0x0000,
+        0x0000,
+        0x0001, 0x6C44, 0x00EE, 0x0001, 0x6544, 0x1022, 0x0000,
+        0x0020,
+        0x0001, 0x594C, 0x00EE, 0x0001, 0x514C, 0x3030, 0x0000,
+        0x0001, 0x5950, 0x00EE, 0x0001, 0x5550, 0x3040, 0x0000,
+        0x0A0A,
+    ] + [0] * 15 + [0xFFFF]
+    tests.append(("OP09_2LIST_MULTISEG_06", ops_9, exp_9, 0, ops_9_orig))
 
     # 8. OP08 start word + 2-iteration DDA + termination
     def mk_i45(i39=0x0010, i41=0, i42=0, i43=0, i44=0):
@@ -525,25 +559,40 @@ def build_suite():
     ops_0d = [("W", 0x000D)] + [("W", w) for w in base_op01[:21]] + [("R", 11)]
     tests.append(("OP0D_HEAD", ops_0d, exp_01[:11], 1, None))
 
-    # 10. OP0F shading (incl. 0x8001) + 0x8001 split-road branch
-    e6 = 0x0008
-    sh_ws = [0x0000, 0x0001, 0x8001, 0x7FFF]
+    # 10. OP0F shading (non-zero w1 fog lerp + e6=0x8000 skip + cnt=0 skip + 0x8001 split)
+    e6 = 0x001F
+    sh_pairs = [(0x4000, 0x7FFF), (0x2000, 0x03E0), (0x6000, 0x7C00), (0x0000, 0x3DEF)]
     ops_0f = [("W", 0x000F), ("W", e6)] + [("W", w) for w in base_op01] + [("R", 5)]
     ops_0f_orig = [("W", 0x000F), ("W", e6), ("T", 20)] + [("W", w) for w in base_op01] + [("R", 5)]
     exp_0f = [0x0010, 0x0008, 0x0033, 0x001B, 0x0018]
-    for w0 in sh_ws:
-        ops_0f += [("W", w0), ("W", 0x0000), ("R", 1)]
-        ops_0f_orig += [("W", w0), ("R", 1), ("W", 0x0000), ("R", 1)]
-        exp_0f.append(ref_op0f_shade(w0, e6))
+    for w0, w1 in sh_pairs:
+        ops_0f += [("W", w0), ("W", w1), ("R", 1)]
+        ops_0f_orig += [("W", w0), ("T", 10), ("W", w1), ("T", 25), ("R", 1)]
+        exp_0f.append(ref_op0f_shade(w0, w1, e6))
     ops_0f += [("R", 72), ("W", 0x8001), ("W", 0x0008), ("W", 0x0010), ("W", 0x0020)]
     ops_0f += [("W", 0x2FAF), ("W", 0x0000), ("W", 0x0000), ("W", 0x0000), ("R", 5)]
     ops_0f_orig += [("R", 72), ("W", 0x8001), ("W", 0x0008), ("W", 0x0010), ("W", 0x0020)]
     ops_0f_orig += [("W", 0x2FAF), ("W", 0x0000), ("W", 0x0000), ("W", 0x0000), ("R", 5)]
     exp_0f += exp_01[5:] + [0x0040, 0x0017, 0x0033, 0x0012, 0x0009]
-    # Note: real dsp4.rom echoes w0 before shaded word on OP0F/OP10; strip echo in orig comparator
     tests.append(("OP0F_SHADE_SPLIT", ops_0f, exp_0f, 1, ops_0f_orig))
 
-    # 11. OP07 2-segment + OP10 shading
+    # OP0F with e6=0x8000 (daytime track: skips shading entirely!)
+    ops_0f_day = [("W", 0x000F), ("W", 0x8000)] + [("W", w) for w in base_op01] + [("R", 5 + 72)]
+    ops_0f_day += [("W", 0x8000), ("R", 1)]
+    ops_0f_day_orig = [("W", 0x000F), ("W", 0x8000), ("T", 20)] + [("W", w) for w in base_op01] + [("R", 5 + 72), ("W", 0x8000), ("T", 50), ("R", 1)]
+    tests.append(("OP0F_E6_SKIP", ops_0f_day, exp_01 + [0xFFFF], 1, ops_0f_day_orig))
+
+    # OP0F with cnt=0 and e6=0x001F (skips shading AND triplets!)
+    # Note: d[1]=h_acc (0x33), d[2]=prev_y (0x30), d[15]=0x7FFF -> out3=0x32 -> cnt=max(0, 0x30-0x32)=0
+    d_cnt0 = list(base_op01)
+    d_cnt0[1] = 0x0033
+    d_cnt0[2] = 0x0030
+    d_cnt0[15] = 0x7FFF
+    ops_0f_c0 = [("W", 0x000F), ("W", 0x001F)] + [("W", w) for w in d_cnt0] + [("R", 5), ("W", 0x8000), ("R", 1)]
+    ops_0f_c0_orig = [("W", 0x000F), ("W", 0x001F), ("T", 20)] + [("W", w) for w in d_cnt0] + [("R", 5), ("W", 0x8000), ("T", 50), ("R", 1)]
+    tests.append(("OP0F_CNT0_SKIP", ops_0f_c0, [0x0010, 0x000F, 0x0033, 0x0032, 0x0000, 0xFFFF], 0, ops_0f_c0_orig))
+
+    # 11. OP07 2-segment + OP10 shading (non-zero w1 fog lerp + e6=0x8000 skip)
     op07_17 = [
         0x0000, 0x0033, 0x0033, 0xFFCB, 0x00BF, 0x00DC, 0x0010, 0x0010,
         0x0180, 0x0010, 0x00C0, 0x457B, 0x0030, 0x0000, 0x0000, 0x0000, 0x0000,
@@ -558,14 +607,20 @@ def build_suite():
     exp_07_s2 = [0x0000, 0x0003, 0x002D, 0x0004, u16(-114), 0x0280, 0x0000, u16(-114), 0x0280]
     tests.append(("OP07_2SEG", ops_07, exp_07_s1 + exp_07_s2, 1, None))
 
-    ops_10 = [("W", 0x0010), ("W", 0x0008)] + [("W", w) for w in op07_17] + [("R", 3)]
-    ops_10_orig = [("W", 0x0010), ("W", 0x0008), ("T", 20)] + [("W", w) for w in op07_17] + [("R", 3)]
+    e6_10 = 0x7FFF
+    sh_pairs_10 = [(0x2000, 0x0000), (0x4000, 0x0000), (0x6000, 0x0000), (0x7FFF, 0x1234)]
+    ops_10 = [("W", 0x0010), ("W", e6_10)] + [("W", w) for w in op07_17] + [("R", 3)]
+    ops_10_orig = [("W", 0x0010), ("W", e6_10), ("T", 20)] + [("W", w) for w in op07_17] + [("R", 3)]
     exp_10 = [0x0000, 0x0030, 0x0003]
-    for w0 in (0x0000, 0x4000, 0x8001, 0x7FFF):
-        ops_10 += [("W", w0), ("W", 0x0000), ("R", 1)]
-        ops_10_orig += [("W", w0), ("R", 1), ("W", 0x0000), ("R", 1)]
-        exp_10.append(ref_op0f_shade(w0, 0x0008))
+    for w0, w1 in sh_pairs_10:
+        ops_10 += [("W", w0), ("W", w1), ("R", 1)]
+        ops_10_orig += [("W", w0), ("T", 10), ("W", w1), ("T", 25), ("R", 1)]
+        exp_10.append(ref_op0f_shade(w0, w1, e6_10))
     tests.append(("OP10_SHADE", ops_10, exp_10, 0, ops_10_orig))
+
+    ops_10_day = [("W", 0x0010), ("W", 0x8000)] + [("W", w) for w in op07_17] + [("R", 3 + 9)]
+    ops_10_day_orig = [("W", 0x0010), ("W", 0x8000), ("T", 20)] + [("W", w) for w in op07_17] + [("R", 3 + 9)]
+    tests.append(("OP10_E6_SKIP", ops_10_day, exp_07_s1, 1, ops_10_day_orig))
 
     return tests
 
@@ -600,6 +655,159 @@ def check_results(suite, got_all, label: str) -> int:
     return 0 if bad == 0 else 1
 
 
+def test_cycle_budgets(prog: list[int], data: list[int]) -> int:
+    """Assert every critical unpolled TG3000 7.60 MHz gap stays within budget.
+
+    Budgets are DSP cycles (at 7.60 MHz, 0.353862 DSP cyc per SNES master clock).
+    We add +1 cycle slack for wait_rqm() checking RQM after write_word/read_word's
+    single trailing step().
+    """
+    checks: list[tuple[str, int, int]] = []  # (name, measured_cyc, budget_cyc)
+
+    def chk(name: str, cyc: int, budget: int):
+        checks.append((name, cyc, budget))
+
+    # 1. OP00 multiply (a->b: 12, b->lo: 16, lo->hi: 12)
+    for tag, a, b in [("norm", 0x1234, 0x0010), ("edge", 0x8000, 0x8000)]:
+        sim = DSP4Sim(prog, data)
+        sim.read_word()
+        sim.write_word(0x0000)
+        c_b = sim.write_word(a)
+        sim.write_word(b)
+        _, c_lo = sim.read_word()
+        _, c_hi = sim.read_word()
+        chk(f"OP00_{tag}_a->b", c_b, 12)
+        chk(f"OP00_{tag}_b->lo", c_lo, 16)
+        chk(f"OP00_{tag}_lo->hi", c_hi, 12)
+
+    # 2. OP06 OAM high table (cmd->w0: 20, w[i]->w[i+1]: 12)
+    sim = DSP4Sim(prog, data)
+    sim.read_word()
+    sim.write_word(0x0006)
+    _, c0 = sim.read_word()
+    c_rest = max(sim.read_word()[1] for _ in range(15))
+    chk("OP06_cmd->w0", c0, 20)
+    chk("OP06_w->w_max", c_rest, 12)
+
+    # 3. OP08 read_seq 45 init words (back-to-back STA $8000 = 12) + 0x8000->0x0000 (12) + batch loops
+    sim = DSP4Sim(prog, data)
+    sim.read_word()
+    sim.write_word(0x0008)
+    i45 = (
+        [0x00FF] * 4 + [0x0000] * 4 + [0x00A6] * 4 + [0x00A5] * 2 + [0x00A7] * 2
+        + [0x0081, 0x007F, 0x0081, 0x007F]
+        + [0x035C, 0x035C, 0x035E, 0x035E]
+        + [0x0033, 0x0033, 0x0033, 0x0033]
+        + [0xFF5B] * 4 + [0x2FC8, 0x0034, 0xFF5C, 0x0035, 0x7FFF]
+        + [0x0000, 0x0033, 0x0000, 0x0033, 0x0010, 0x0020, 0x0030, 0x0040]
+    )
+    c_in = [sim.write_word(w) for w in i45]
+    chk("OP08_init_max_w->w", max(c_in[1:]), 12)
+    sim.read_word()  # start word (polled at 01:8773)
+    for w in [0, 0, 0x2F, 0x10, 0x2E, 0, 0, 0, 0]:
+        sim.write_word(w)
+    sim.read_word()  # n1 (polled at 01:89f5)
+    c_g1_max = c_g2_max = 0
+    for i in range(4):
+        _, ca = sim.read_word()
+        _, cd = sim.read_word()
+        if i > 0:
+            c_g2_max = max(c_g2_max, ca)
+        c_g1_max = max(c_g1_max, cd)
+    chk("OP08_loop_addr->data", c_g1_max, 17)
+    chk("OP08_loop_data->addr", c_g2_max, 31)
+    sim.read_word()  # n2
+    for _ in range(5):
+        sim.read_word()
+        sim.read_word()
+    sim.write_word(0x8000)
+    _, c_end = sim.read_word()
+    chk("OP08_8000->0000", c_end, 12)
+
+    # 4. OP09 w8->ret_2a (12) + sub_oam_emit burst (16)
+    sim = DSP4Sim(prog, data)
+    sim.read_word()
+    sim.write_word(0x0009)
+    hdr0 = [0x003C, 0x0039, 0x0000, 0x0000, 0x0078, 0x0004, 0x006C]
+    c_h = [sim.write_word(w) for w in hdr0]
+    chk("OP09_hdr_max_w->w", max(c_h[1:]), 12)
+    seg = [0x006C, 0x9000, 0x0010, 0x0033, 0x0033, 0x0040, 0x0040, 0x1D4C, 0x0040]
+    for w in seg:
+        sim.write_word(w)
+    _, c_2a = sim.read_word()
+    chk("OP09_w8->ret_2a", c_2a, 12)
+    sim.write_word(0x0005)
+    sim.write_word(0x1002)
+    sim.write_word(0x0010)
+    sim.write_word(0x0020)
+    sim.write_word(0x0030)
+    sim.read_word()  # 0001 (polled)
+    _, cyx = sim.read_word()
+    _, cattr = sim.read_word()
+    chk("OP09_oam_0001->yx", cyx, 16)
+    chk("OP09_oam_yx->attr", cattr, 16)
+
+    # 5. OP0A c->out0 (33) and out->out (28)
+    sim = DSP4Sim(prog, data)
+    sim.read_word()
+    sim.write_word(0x000A)
+    sim.write_word(0x4000)
+    sim.write_word(0x1234)
+    sim.write_word(0x5678)
+    _, ca0 = sim.read_word()
+    ca_rest = max(sim.read_word()[1] for _ in range(3))
+    chk("OP0A_c->out0", ca0, 33)
+    chk("OP0A_out->out", ca_rest, 28)
+
+    # 6. OP0F header d[21]->out0 (37), out->out (25), shade w1->shaded (27), emit loop (12/24/36)
+    sim = DSP4Sim(prog, data)
+    sim.read_word()
+    sim.write_word(0x000F)
+    sim.write_word(0x001F)
+    base_op01 = [
+        0x0000, 0x0033, 0x0033, 0xFFCB, 0x00BF, 0x00DC, 0x0010, 0x0010,
+        0x0180, 0x0010, 0x00C0, 0x0000, 0x0000, 0x0000, 0x0000, 0x457B,
+        0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    ]
+    for w in base_op01:
+        sim.write_word(w)
+    _, ch0 = sim.read_word()
+    ch_rest = max(sim.read_word()[1] for _ in range(3))
+    sim.read_word()  # cnt (polled at 03:d006)
+    chk("OP0F_d21->out0", ch0, 37)
+    chk("OP0F_out->out", ch_rest, 25)
+    c_sh_max = 0
+    for w0, w1 in [(0x4000, 0x7FFF), (0x2000, 0x03E0), (0x6000, 0x7C00), (0x0000, 0x3DEF)]:
+        sim.write_word(w0)
+        sim.write_word(w1)
+        _, cs = sim.read_word()
+        c_sh_max = max(c_sh_max, cs)
+    chk("OP0F_w1->shaded", c_sh_max, 27)
+    cx_v1 = cv1_v2 = cv2_x = 0
+    for i in range(24):
+        _, cx = sim.read_word()
+        _, cv1 = sim.read_word()
+        _, cv2 = sim.read_word()
+        if i > 0:
+            cv2_x = max(cv2_x, cx)
+        cx_v1 = max(cx_v1, cv1)
+        cv1_v2 = max(cv1_v2, cv2)
+    chk("OP0F_emit_X->v1", cx_v1, 12)
+    chk("OP0F_emit_v1->v2", cv1_v2, 24)
+    chk("OP0F_emit_v2->X", cv2_x, 36)
+
+    bad = 0
+    for name, cyc, budget in checks:
+        # Note: read_word/write_word call step() once before next wait_rqm(), so +1 gives exact gap
+        exact = cyc + 1
+        ok = exact <= budget
+        if not ok:
+            bad += 1
+        print(f"  {'OK  ' if ok else 'FAIL'} cycle {name:<24} {exact:2d} / {budget:2d} cyc")
+    print(f"[cycles] {len(checks)-bad}/{len(checks)} PASSED ({bad} failed)")
+    return 0 if bad == 0 else 1
+
+
 def run_python_sim() -> int:
     prog = dsp4_clean.build_program()
     data = dsp4_clean.build_data()
@@ -619,7 +827,8 @@ def run_python_sim() -> int:
     print(f"max_sp = {max_sp}/4")
     if max_sp > 4:
         return 1
-    return rc
+    rc_cyc = test_cycle_budgets(prog, data)
+    return 0 if (rc == 0 and rc_cyc == 0) else 1
 
 
 # ---------------------------------------------------------------------------
@@ -938,16 +1147,7 @@ def _run_ghdl(original_path: Path | None) -> int:
                 out_map[cur].extend(int(t, 16) for t in ln.split()[1:])
 
         label = "ghdl-original" if original_path is not None else "ghdl-clean"
-        got_all = []
-        for name, _ops, _exp, _tol, _orig_ops in suite:
-            g = out_map.get(name, [])
-            if original_path is not None:
-                # Strip real-chip SRC_DR echo words emitted during OP0F/OP10 shading pairs
-                if name == "OP0F_SHADE_SPLIT" and len(g) == 90:
-                    g = g[:5] + [g[6], g[8], g[10], g[12]] + g[13:]
-                elif name == "OP10_SHADE" and len(g) == 11:
-                    g = g[:3] + [g[4], g[6], g[8], g[10]]
-            got_all.append(g)
+        got_all = [out_map.get(name, []) for name, _ops, _exp, _tol, _orig_ops in suite]
         rc = check_results(suite, got_all, label)
         if original_path is None:
             if "SWITCH_DSP4_PASS" not in res.stdout + res.stderr:
