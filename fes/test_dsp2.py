@@ -1274,6 +1274,10 @@ def run_ghdl(original_path: Path | None) -> int:
         (mif_dir / "dsp1_clean_d.mif").write_bytes((ROOT / "rtl/chip/DSP/dsp1_clean_d.mif").read_bytes())
         (mif_dir / "dsp2_clean_p.mif").write_bytes((ROOT / "rtl/chip/DSP/dsp2_clean_p.mif").read_bytes())
         (mif_dir / "dsp2_clean_d.mif").write_bytes((ROOT / "rtl/chip/DSP/dsp2_clean_d.mif").read_bytes())
+        for fn in ("st010_clean_p.mif", "st010_clean_d.mif"):
+            src = ROOT / "rtl/chip/DSP" / fn
+            if src.exists():
+                (mif_dir / fn).write_bytes(src.read_bytes())
         (tmp / "tb_dsp2.vhd").write_text(TB_DSP2)
         (tmp / "tb_switch2.vhd").write_text(TB_SWITCH2)
 
