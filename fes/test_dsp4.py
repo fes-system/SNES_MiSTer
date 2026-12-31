@@ -652,7 +652,7 @@ def build_suite():
         0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
     ]
     v1_01 = dda_q14(-29, -93, 24)
-    v2_01 = dda_q14(0x0300, 0x0288, 24)
+    v2_01 = dda_q14(0x0190, 0x0188, 24)
     exp_01 = [0x0010, 0x0008, 0x0033, 0x001B, 0x0018]
     for i in range(24):
         exp_01 += [u16(0x0010 - 4 * i), u16(v1_01[i]), u16(v2_01[i])]
@@ -661,14 +661,30 @@ def build_suite():
     ops_01_orig = ops_01[:-1] + [("T", 50), ("R", 1)]
     tests.append(("OP01_FULL_24", ops_01, exp_01 + [0xFFFF], 1, ops_01_orig))
 
-    # OP01 d8=0x0200 pinned to 0x0380
-    d_pin = list(base_op01)
-    d_pin[8] = 0x0200
-    ops_pin = [("W", 0x0001)] + [("W", w) for w in d_pin] + [("R", 5 + 3 * 24)]
-    exp_pin = [0x0010, 0x0008, 0x0033, 0x001B, 0x0018]
+    # OP01 d8=0x0200 is NOT pinned (val2 = d[8]+d[7] -> d[8]+out1, clamped [-128, 0x0380])
+    d_nopin = list(base_op01)
+    d_nopin[8] = 0x0200
+    v2_nopin = dda_q14(0x0210, 0x0208, 24)
+    ops_nopin = [("W", 0x0001)] + [("W", w) for w in d_nopin] + [("R", 5 + 3 * 24)]
+    exp_nopin = [0x0010, 0x0008, 0x0033, 0x001B, 0x0018]
     for i in range(24):
-        exp_pin += [u16(0x0010 - 4 * i), u16(v1_01[i]), 0x0380]
-    tests.append(("OP01_D8_200_PIN", ops_pin, exp_pin, 1, None))
+        exp_nopin += [u16(0x0010 - 4 * i), u16(v1_01[i]), u16(v2_nopin[i])]
+    tests.append(("OP01_D8_200_NO_PIN", ops_nopin, exp_nopin, 1, ops_nopin))
+
+    # OP01 exact val2 clamp boundaries ([-128 = 0xFF80, +896 = 0x0380])
+    for label, d8, d7, exp_v2 in [
+        ("OP01_V2_CLAMP_M129", 0x0000, 0xFF7F, 0xFF80),
+        ("OP01_V2_CLAMP_M128", 0x0000, 0xFF80, 0xFF80),
+        ("OP01_V2_CLAMP_M127", 0x0000, 0xFF81, 0xFF81),
+        ("OP01_V2_CLAMP_037F", 0x037F, 0x0000, 0x037F),
+        ("OP01_V2_CLAMP_0380", 0x0380, 0x0000, 0x0380),
+        ("OP01_V2_CLAMP_0381", 0x0381, 0x0000, 0x0380),
+    ]:
+        dc = list(base_op01)
+        dc[7], dc[8], dc[15] = d7, d8, 0x7FFF
+        ops_c = [("W", 0x0001)] + [("W", w) for w in dc] + [("R", 8)]
+        exp_c = [d7, u16(mul_m(d7, 0x7FFF)), 0x0033, 0x0032, 0x0001, 0x0010, u16(-29), exp_v2]
+        tests.append((label, ops_c, exp_c, 1, ops_c))
 
     # OP0D (21 inputs)
     ops_0d = [("W", 0x000D)] + [("W", w) for w in base_op01[:21]] + [("R", 11)]
@@ -722,10 +738,10 @@ def build_suite():
     ops_07 += [("W", 0x2FAF), ("W", 0x0003), ("W", 0x0000), ("W", 0x0000), ("W", 0x0000), ("W", 0x0000), ("R", 9)]
     exp_07_s1 = [0x0000, 0x0030, 0x0003]
     v1_7 = dda_q14(-29, -114, 3)
-    v2_7 = dda_q14(0x0300, 0x0280, 3)
+    v2_7 = dda_q14(0x0190, 0x0180, 3)
     for i in range(3):
         exp_07_s1 += [u16(0x0010 - 4 * i), u16(v1_7[i]), u16(v2_7[i])]
-    exp_07_s2 = [0x0000, 0x0003, 0x002D, 0x0004, u16(-114), 0x0280, 0x0000, u16(-114), 0x0280]
+    exp_07_s2 = [0x0000, 0x0003, 0x002D, 0x0004, u16(-114), 0x0180, 0x0000, u16(-114), 0x0180]
     tests.append(("OP07_2SEG", ops_07, exp_07_s1 + exp_07_s2, 1, None))
 
     e6_10 = 0x7FFF
@@ -782,8 +798,8 @@ def build_suite():
         yvlo, yvhi = add32_q88(yvlo, yvhi, d[19])
         xvlo, xvhi = add32_q88(xvlo, xvhi, d[20])
         sc = d[15]
-        py = s16(d[2]); d3 = s16(d[3]); xa = u16(d[9]); pp = s16(d[10])
-        v1 = s16(d[4] - d[5]); v1_off = s16(d[21]); v2 = s16(d[8] << 1)
+        py = s16(d[2]); raw_y = s16(d[2]); d3 = s16(d[3]); xa = u16(d[9]); pp = s16(d[10])
+        v1 = s16(d[4] - d[5]); v1_off = s16(d[21]); v2 = s16(d[8] + d[7])
         out = []
         for si, seg in enumerate(segs):
             if si > 0:
@@ -795,23 +811,26 @@ def build_suite():
                 v1_off = s16(w3)
             o0 = xhi; o1 = mul_m(xhi, sc)
             o2 = yhi; o3 = mul_m(yhi, sc)
-            raw = py - o3
-            cnt = 0 if (si == 0 and py >= 0 and o3 < 0) else max(0, raw)
+            cnt = 0 if (si == 0 and py >= 0 and o3 < 0) else max(0, py - o3)
             clip = 0
             if cnt > 0 and o3 < d3:
                 clip = d3 - o3
                 cnt = max(0, py - d3)
             out += [u16(o0), u16(o1), u16(o2), u16(o3), u16(cnt)]
+            cp = mul_m(d[10], sc)
+            raw = raw_y - o3
+            tv1 = s16(v1 + raw - (pp - cp))
+            tv2 = s16(d[8] + o1)
             if cnt > 0:
-                cp = mul_m(d[10], sc)
-                tv1 = s16(v1 + raw - (pp - cp))
-                tv2 = s16((d[8] + 0x0100 if d[8] >= 0x0100 else d[8]) - (d[7] & 0xFF00) + o1)
+                bot_skip = max(0, raw_y - py)
                 d1 = dda_q14(v1 + v1_off, tv1 + v1_off, raw)
                 d2 = dda_q14(v2, tv2, raw)
                 for i in range(cnt):
-                    out += [u16(xa - 4 * i), u16(d1[clip + i] - clip), u16(clamp_u8(d2[clip + i], 0, 0x0380))]
+                    idx = bot_skip + clip + i
+                    out += [u16(xa - 4 * i), u16(d1[idx] - clip), u16(clamp_u8(d2[idx], -128, 0x0380))]
                 xa = u16(xa - 4 * cnt)
-                v1 = tv1; v2 = tv2; pp = cp; py = d3 if clip > 0 else o3
+                py = d3 if clip > 0 else o3
+            v1 = tv1; v2 = tv2; pp = cp; raw_y = o3
         return out
     _ = exp_q01_h
     exp_q01 = q01_ref(q_base01, [None, (0x3000, 0xFF40, 0x0180, 0xFFF0), (0x2000, 0, 0, 0)])[:114]
@@ -855,6 +874,21 @@ def build_suite():
     ops_neg = [("W", 0x0001)] + [("W", w) for w in d_neg] + [("R", 5), ("W", 0x8000), ("R", 1)]
     ops_neg_orig = ops_neg[:-1] + [("T", 50), ("R", 1)]
     tests.append(("OP01_S1_NEG_O3", ops_neg, [0x0010, 0x0008, 0xFFFE, 0xFFFF, 0x0000, 0xFFFF], 0, ops_neg_orig))
+
+    # 12d2. OP01 hill cnt==0 bottom-skip (1 and 2 consecutive off-screen segments)
+    d_h1 = list(base_op01)
+    d_h1[1], d_h1[2], d_h1[7], d_h1[15] = 0x0040, 0x0033, 0x0020, 0x7FFF
+    ops_h1 = [("W", 0x0001)] + [("W", w) for w in d_h1] + [("R", 5)] + [("W", 0x457B), ("W", 0), ("W", 0), ("W", 0)] + [("R", 5 + 17 * 3)]
+    tests.append(("OP01_HILL_1C0", ops_h1, q01_ref(d_h1, [None, (0x457B, 0, 0, 0)]), 2, ops_h1))
+
+    d_h2 = list(base_op01)
+    d_h2[1], d_h2[2], d_h2[7], d_h2[15] = 0x0060, 0x0033, 0x0020, 0x7FFF
+    ops_h2 = (
+        [("W", 0x0001)] + [("W", w) for w in d_h2] + [("R", 5)]
+        + [("W", 0x5800), ("W", 0), ("W", 0), ("W", 0), ("R", 5)]
+        + [("W", 0x2FAF), ("W", 0), ("W", 0), ("W", 0), ("R", 5 + 16 * 3)]
+    )
+    tests.append(("OP01_HILL_2C0", ops_h2, q01_ref(d_h2, [None, (0x5800, 0, 0, 0), (0x2FAF, 0, 0, 0)]), 2, ops_h2))
 
     # 12e. OP08 INIT[36] scale + unclamped INIT[41..44] + LP[2] < INIT[28] (0xFF5B) clamp
     i45_sc = mk_i45(i39=0x0000, i41=0x00C0, i42=0x00C0, i43=0x0000, i44=0x0000)
@@ -913,29 +947,32 @@ def build_suite():
 
     # 13b. OP07 negative d[7] + varying transient d[16] across 4 segments
     def q07_ref(d, segs):
-        py = s16(d[2]); d3 = s16(d[3]); xa = u16(d[9]); pp = s16(d[10])
-        v1 = s16(d[4] - d[5]); v2 = s16(d[8] << 1)
+        py = s16(d[2]); raw_y = s16(d[2]); d3 = s16(d[3]); xa = u16(d[9]); pp = s16(d[10])
+        v1 = s16(d[4] - d[5]); v2 = s16(d[8] + d[7])
         out = []
         for sc, d12, d13, d14, d15, d16 in segs:
             o1 = s16(d14 + mul_m(d15, sc))
             o3 = s16(d12 + mul_m(d13, sc))
-            raw = py - o3
-            cnt = max(0, raw)
+            cnt = max(0, py - o3)
             clip = 0
             if cnt > 0 and o3 < d3:
                 clip = d3 - o3
                 cnt = max(0, py - d3)
             out += [u16(o1), u16(o3), u16(cnt)]
+            cp = mul_m(d[10], sc)
+            raw = raw_y - o3
+            tv1 = s16(v1 + raw - (pp - cp))
+            tv2 = s16(d[8] + o1)
             if cnt > 0:
-                cp = mul_m(d[10], sc)
-                tv1 = s16(v1 + raw - (pp - cp))
-                tv2 = s16((d[8] + 0x0100 if d[8] >= 0x0100 else d[8]) - (d[7] & 0xFF00) + o1)
+                bot_skip = max(0, raw_y - py)
                 d1 = dda_q14(v1 + s16(d16), tv1 + s16(d16), raw)
                 d2 = dda_q14(v2, tv2, raw)
                 for i in range(cnt):
-                    out += [u16(xa - 4 * i), u16(d1[clip + i] - clip), u16(clamp_u8(d2[clip + i], 0, 0x0380))]
+                    idx = bot_skip + clip + i
+                    out += [u16(xa - 4 * i), u16(d1[idx] - clip), u16(clamp_u8(d2[idx], -128, 0x0380))]
                 xa = u16(xa - 4 * cnt)
-                v1 = tv1; v2 = tv2; pp = cp; py = d3 if clip > 0 else o3
+                py = d3 if clip > 0 else o3
+            v1 = tv1; v2 = tv2; pp = cp; raw_y = o3
         return out
 
     d7_base = [
@@ -1028,8 +1065,8 @@ def build_suite():
         xlo, xhi = d[17], u16(d[7] + d[18])
         ylo, yhi = (d[16] << 8) & 0xFF00, u16(d[1] + (s16(d[16]) >> 8))
         yvlo, yvhi = d[11], d[12]; xvlo, xvhi = d[13], d[14]
-        sc = d[15]; py = s16(d[2]); d3 = s16(d[3]); xa = u16(d[9]); pp = s16(d[10])
-        v1 = s16(d[4] - d[5]); v2 = s16(d[8] << 1)
+        sc = d[15]; py = s16(d[2]); raw_y = s16(d[2]); d3 = s16(d[3]); xa = u16(d[9]); pp = s16(d[10])
+        v1 = s16(d[4] - d[5]); v2 = s16(d[8] + d[7])
         out = []
         for si, seg in enumerate(segs):
             if si > 0:
@@ -1039,24 +1076,21 @@ def build_suite():
                 t = (((yhi << 16) | ylo) + ((yvhi << 16) | yvlo)) & 0xFFFFFFFF
                 ylo, yhi = t & 0xFFFF, (t >> 16) & 0xFFFF
             o0 = xhi; o1 = mul_m(xhi, sc); o2 = yhi; o3 = mul_m(yhi, sc)
-            raw = py - o3
-            cnt = 0 if (si == 0 and py >= 0 and o3 < 0) else max(0, raw)
+            cnt = 0 if (si == 0 and py >= 0 and o3 < 0) else max(0, py - o3)
             out += [u16(o0), u16(o1), u16(o2), u16(o3), u16(cnt)]
-            tv2 = s16((d[8] + 0x0100 if d[8] >= 0x0100 else d[8]) - (d[7] & 0xFF00) + o1)
+            cp = mul_m(d[10], sc)
+            raw = raw_y - o3
+            tv1 = s16(v1 + raw - (pp - cp))
+            tv2 = s16(d[8] + o1)
             if cnt > 0:
-                cp = mul_m(d[10], sc)
-                tv1 = s16(v1 + raw - (pp - cp))
+                bot_skip = max(0, raw_y - py)
                 d1 = dda_q14(v1, tv1, raw)
                 d2 = dda_q14(v2, tv2, raw)
                 for i in range(cnt):
-                    out += [u16(xa - 4 * i), u16(d1[i]), u16(clamp_u8(d2[i], 0, 0x0380))]
-                xa = u16(xa - 4 * cnt); v1 = tv1; v2 = tv2; pp = cp; py = o3
-            else:
-                v2 = tv2
-                if o3 == py:
-                    cp = mul_m(d[10], sc)
-                    v1 = s16(v1 - pp + cp)
-                    pp = cp
+                    idx = bot_skip + i
+                    out += [u16(xa - 4 * i), u16(d1[idx]), u16(clamp_u8(d2[idx], -128, 0x0380))]
+                xa = u16(xa - 4 * cnt); py = o3
+            v1 = tv1; v2 = tv2; pp = cp; raw_y = o3
         return out
 
     ops_c0e = (
@@ -1099,7 +1133,7 @@ def build_suite():
     d1_10 = dda_q14(v1_10_s, v1_10_t, 24)
     exp_10c0 = [0x0000, 0x0033, 0x0000, 0x0000, 0x001B, 0x0018]
     for i in range(24):
-        exp_10c0 += [u16(0x0350 - 4 * i), u16(d1_10[i]), 0x0280]
+        exp_10c0 += [u16(0x0350 - 4 * i), u16(d1_10[i]), 0x0180]
     exp_10c0.append(0xFFFF)
     tests.append(("OP10_CNT0_EQ", ops_10c0, exp_10c0, 1, ops_10c0_orig))
 
@@ -1791,7 +1825,8 @@ begin
             elsif op = 'W' then
                 hread(l, w16); wait_rqm(4000, ok);
                 if ok then
-                    dr_wr(w16(7 downto 0)); tick('1'); dr_wr(w16(15 downto 8)); tick('1');
+                    dr_wr(w16(7 downto 0)); tick('1'); dr_wr(w16(15 downto 8));
+                    for i in 1 to 10 loop tick('1'); end loop;
                 else
                     write(ol, string'("TOUT_W")); writeline(f_out, ol);
                 end if;
