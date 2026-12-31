@@ -102,6 +102,7 @@ architecture rtl of DSPn is
 	signal BUILTIN_PROG_ROM_Q	: std_logic_vector(23 downto 0);
 	signal BUILTIN_DSP1_PROG_Q	: std_logic_vector(23 downto 0);
 	signal BUILTIN_DSP2_PROG_Q	: std_logic_vector(23 downto 0);
+	signal BUILTIN_DSP4_PROG_Q	: std_logic_vector(23 downto 0);
 	signal BUILTIN_ST010_PROG_Q	: std_logic_vector(23 downto 0);
 	signal DATA_ROM_ADDR : std_logic_vector(10 downto 0);
 	signal DATA_ROM_Q	: std_logic_vector(15 downto 0);
@@ -109,6 +110,7 @@ architecture rtl of DSPn is
 	signal BUILTIN_DATA_ROM_Q	: std_logic_vector(15 downto 0);
 	signal BUILTIN_DSP1_DATA_Q	: std_logic_vector(15 downto 0);
 	signal BUILTIN_DSP2_DATA_Q	: std_logic_vector(15 downto 0);
+	signal BUILTIN_DSP4_DATA_Q	: std_logic_vector(15 downto 0);
 	signal BUILTIN_ST010_DATA_Q	: std_logic_vector(15 downto 0);
 	signal USE_BUILTIN	: std_logic;
 	signal DATA_RAM_DI	: std_logic_vector(7 downto 0);
@@ -498,19 +500,22 @@ begin
 		end if;
 	end process; 
 
-	-- FES: DSP-1 / DSP-1B (VER="000"), DSP-2 (VER="001") and ST010 (VER="100")
-	-- use clean open-source built-in programs by default (fes/dsp1_clean.py,
-	-- fes/dsp2_clean.py and fes/st010_clean.py). When the user supplies a chip
-	-- ROM (USE_USER_ROM='1'), or for DSP-3/4, the core uses the user-loaded
-	-- RAMs below, populated before the cartridge: 2048 program words of 32 bits
+	-- FES: DSP-1 / DSP-1B (VER="000"), DSP-2 (VER="001"), DSP-4 (VER="011"),
+	-- and ST010 (VER="100") use clean open-source built-in programs by default
+	-- (fes/dsp1_clean.py, fes/dsp2_clean.py, fes/dsp4_clean.py, and
+	-- fes/st010_clean.py). When the user supplies a chip ROM
+	-- (USE_USER_ROM='1'), or for DSP-3, the core uses the user-loaded RAMs
+	-- below, populated before the cartridge: 2048 program words of 32 bits
 	-- (bits 31..24 unused), low half first, then the data words. No chip's
 	-- program is longer: the PC has 11 bits.
-	USE_BUILTIN <= '1' when USE_USER_ROM = '0' and (VER = "000" or VER = "001" or VER = "100") else '0';
+	USE_BUILTIN <= '1' when USE_USER_ROM = '0' and (VER = "000" or VER = "001" or VER = "011" or VER = "100") else '0';
 	BUILTIN_PROG_ROM_Q <= BUILTIN_DSP1_PROG_Q when VER = "000" else
 	                      BUILTIN_DSP2_PROG_Q when VER = "001" else
+	                      BUILTIN_DSP4_PROG_Q when VER = "011" else
 	                      BUILTIN_ST010_PROG_Q;
 	BUILTIN_DATA_ROM_Q <= BUILTIN_DSP1_DATA_Q when VER = "000" else
 	                      BUILTIN_DSP2_DATA_Q when VER = "001" else
+	                      BUILTIN_DSP4_DATA_Q when VER = "011" else
 	                      BUILTIN_ST010_DATA_Q;
 	PROG_ROM_Q <= BUILTIN_PROG_ROM_Q when USE_BUILTIN = '1' else USER_PROG_ROM_Q;
 	DATA_ROM_Q <= BUILTIN_DATA_ROM_Q when USE_BUILTIN = '1' else USER_DATA_ROM_Q;
@@ -555,6 +560,15 @@ begin
 		q			=> BUILTIN_DSP2_PROG_Q
 	);
 
+	BUILTIN_DSP4_PROG_ROM : entity work.spram generic map(11, 24, "rtl/chip/DSP/dsp4_clean_p.mif")
+	port map(
+		clock		=> CLK,
+		address	=> PC,
+		data		=> (others => '0'),
+		wren		=> '0',
+		q			=> BUILTIN_DSP4_PROG_Q
+	);
+
 	BUILTIN_ST010_PROG_ROM : entity work.spram generic map(11, 24, "rtl/chip/DSP/st010_clean_p.mif")
 	port map(
 		clock		=> CLK,
@@ -592,6 +606,15 @@ begin
 		data		=> (others => '0'),
 		wren		=> '0',
 		q			=> BUILTIN_DSP2_DATA_Q
+	);
+
+	BUILTIN_DSP4_DATA_ROM : entity work.spram generic map(10, 16, "rtl/chip/DSP/dsp4_clean_d.mif")
+	port map(
+		clock		=> CLK,
+		address	=> RP(9 downto 0),
+		data		=> (others => '0'),
+		wren		=> '0',
+		q			=> BUILTIN_DSP4_DATA_Q
 	);
 
 	BUILTIN_ST010_DATA_ROM : entity work.spram generic map(11, 16, "rtl/chip/DSP/st010_clean_d.mif")

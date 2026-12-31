@@ -799,7 +799,7 @@ def run_ghdl(original_path: Path | None) -> int:
         mif_dir = tmp / "rtl/chip/DSP"
         mif_dir.mkdir(parents=True, exist_ok=True)
         for fn in ["dsp1_clean_p.mif", "dsp1_clean_d.mif", "dsp2_clean_p.mif", "dsp2_clean_d.mif",
-                   "st010_clean_p.mif", "st010_clean_d.mif"]:
+                   "dsp4_clean_p.mif", "dsp4_clean_d.mif", "st010_clean_p.mif", "st010_clean_d.mif"]:
             (mif_dir / fn).write_bytes((ROOT / "rtl/chip/DSP" / fn).read_bytes())
         (tmp / "tb_st010.vhd").write_text(TB_ST010)
         (tmp / "tb_switch_st010.vhd").write_text(TB_SWITCH_ST010)

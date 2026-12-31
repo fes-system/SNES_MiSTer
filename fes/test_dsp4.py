@@ -1,0 +1,973 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 the FES contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Verify the clean open-source SNES DSP-4 program (fes/dsp4_clean.py).
+
+Modes:
+  python3 fes/test_dsp4.py                  # Python uPD77C25 simulator check
+  python3 fes/test_dsp4.py --ghdl           # GHDL DSPn.vhd (VER="011") + switch test
+  python3 fes/test_dsp4.py --original PATH  # Black-box GHDL compare vs user dsp4.rom
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "fes"))
+
+import dsp4_clean  # noqa: E402
+import test_dsp1  # noqa: E402
+
+GHDL_IMAGE = "ghdl/ghdl:5.0.1-mcode-ubuntu-24.04"
+
+
+def s16(v: int) -> int:
+    v &= 0xFFFF
+    return v - 0x10000 if v & 0x8000 else v
+
+
+def u16(v: int) -> int:
+    return v & 0xFFFF
+
+
+def s4(v: int) -> int:
+    v &= 0xF
+    return v - 16 if v & 8 else v
+
+
+def mul_m(a: int, b: int) -> int:
+    return s16((s16(a) * s16(b)) >> 15)
+
+
+# ---------------------------------------------------------------------------
+# Reference expectations for unit vectors
+# ---------------------------------------------------------------------------
+def ref_op00(a: int, b: int) -> tuple[int, int]:
+    if u16(a) == 0x8000 and u16(b) == 0x8000:
+        return 0x0000, 0x0000
+    p = s16(a) * s16(b)
+    return u16(p), u16(p >> 16)
+
+
+def ref_op0a(a: int, b: int, c: int) -> list[int]:
+    sa = s16(a)
+    out = []
+    for sh in (12, 8, 4, 0):
+        p = s4(b >> sh) * 48
+        q = s4(c >> sh) * 48
+        out.append(u16(p + (((q - p) * sa) >> 15)))
+    return out
+
+
+def ref_op11(a: int, b: int, c: int, d: int) -> int:
+    res = 0
+    for v in (a, b, c, d):
+        res = ((res << 4) | (((s16(v) * 0x02A8) >> 15) & 0xF)) & 0xFFFF
+    return res
+
+
+def ref_op0f_shade(w0: int, e6: int) -> int:
+    w0 &= 0xFFFF
+    e6 &= 0xFFFF
+    if w0 == 0:
+        return e6
+    sw = s16(w0)
+    t = sw >> 10
+    if sw > 0 and t == 0:
+        t = 1
+    elif w0 == 0x8001:
+        t = -31
+    out = 0
+    for sh in (10, 5, 0):
+        c0 = (w0 >> sh) & 0x1F
+        c1 = (e6 >> sh) & 0x1F
+        ch = ((c0 * t + c1 * (32 - t)) >> 5) & 0x1F
+        out |= ch << sh
+    return out
+
+
+def dda_q14(start: int, target: int, count: int, pre_step: bool = False) -> list[int]:
+    if count <= 0:
+        return []
+    r = 0x4000 // count
+    step = (target - start) * r if count > 1 else (target - start) << 14
+    acc = start << 14
+    out = []
+    for _ in range(count):
+        if pre_step:
+            acc += step
+        out.append(acc >> 14)
+        if not pre_step:
+            acc += step
+    return out
+
+
+def clamp_u8(v: int, lo: int, hi: int) -> int:
+    return max(lo, min(hi, v))
+
+
+# ---------------------------------------------------------------------------
+# Cycle-accurate Python NEC uPD77C25 simulator matching DSPn.vhd (VER="011")
+# ---------------------------------------------------------------------------
+class DSP4Sim:
+    def __init__(self, prog: list[int], data: list[int]):
+        self.prog = prog
+        self.data = data
+        self.reset()
+
+    def reset(self):
+        self.ram = [0] * 256
+        self.acc = [0, 0]
+        # flags: [ov0, ov1, z, c, s0, s1]
+        self.flags = [[0] * 6, [0] * 6]
+        self.dp = 0
+        self.rp = 0x3FF
+        self.pc = 0
+        self.stack = [0] * 4
+        self.sp = 0
+        self.max_sp = 0
+        self.k = 0
+        self.l = 0
+        self.tr = 0
+        self.trb = 0
+        self.so = 0
+        self.dr = 0
+        self.rqm = 0
+        self.usf0 = 0
+        self.usf1 = 0
+        self.drc = 0
+        self.p0 = 0
+        self.p1 = 0
+        self.ei = 0
+        self.dma = 0
+        self.steps = 0
+
+    def _mn(self) -> tuple[int, int]:
+        prod = (s16(self.k) * s16(self.l)) & 0x7FFFFFFF
+        m = (prod >> 15) & 0xFFFF
+        n = (prod & 0x7FFF) << 1
+        return m, n
+
+    def _sr(self) -> int:
+        return (
+            (self.rqm << 15) | (self.usf1 << 14) | (self.usf0 << 13)
+            | (self.dma << 11) | (self.drc << 10) | (self.ei << 7)
+            | (self.p1 << 1) | self.p0
+        )
+
+    def step(self):
+        ins = self.prog[self.pc]
+        op_instr = (ins >> 22) & 3
+        op_p = (ins >> 20) & 3
+        op_alu = (ins >> 16) & 0xF
+        op_a = (ins >> 15) & 1
+        op_dpl = (ins >> 13) & 3
+        op_dph = (ins >> 9) & 0xF
+        op_rp = (ins >> 8) & 1
+        op_src = (ins >> 4) & 0xF
+        op_dst = ins & 0xF
+        op_id_imm = (ins >> 6) & 0xFFFF
+        op_na = (ins >> 2) & 0x7FF
+        op_brch = (ins >> 13) & 0x1FF
+
+        m, n = self._mn()
+        ram_a = self.ram[self.dp & 0xFF]
+        rom_q = self.data[self.rp & 0x3FF]
+        sgn = 0x8000 ^ (0xFFFF if self.flags[0][5] else 0)
+        src_map = {
+            0x0: self.trb, 0x1: self.acc[0], 0x2: self.acc[1], 0x3: self.tr,
+            0x4: self.dp & 0xFF, 0x5: self.rp & 0x3FF, 0x6: rom_q, 0x7: sgn,
+            0x8: self.dr, 0x9: self.dr, 0xA: self._sr(), 0xB: 0, 0xC: 0,
+            0xD: self.k, 0xE: self.l, 0xF: ram_a,
+        }
+        idb = src_map[op_src] & 0xFFFF
+        op_id = op_id_imm if op_instr == 3 else idb
+
+        next_pc = (self.pc + 1) & 0x7FF
+        if op_instr in (0, 1):
+            if op_alu != 0:
+                q = self.acc[op_a]
+                p = 1 if (op_alu >> 1) == 4 else (ram_a if op_p == 0 else (idb if op_p == 1 else (m if op_p == 2 else n)))
+                fc = self.flags[1 - op_a][3]
+                if op_alu == 1:
+                    r = q | p
+                elif op_alu == 2:
+                    r = q & p
+                elif op_alu == 3:
+                    r = q ^ p
+                elif op_alu in (4, 8):
+                    r = (q - p) & 0xFFFF
+                elif op_alu in (5, 9):
+                    r = (q + p) & 0xFFFF
+                elif op_alu == 6:
+                    r = (q - p - fc) & 0xFFFF
+                elif op_alu == 7:
+                    r = (q + p + fc) & 0xFFFF
+                elif op_alu == 0xA:
+                    r = (~q) & 0xFFFF
+                elif op_alu == 0xB:
+                    r = ((q & 0x8000) | (q >> 1)) & 0xFFFF
+                elif op_alu == 0xC:
+                    r = ((q << 1) | fc) & 0xFFFF
+                elif op_alu == 0xD:
+                    r = ((q << 2) | 3) & 0xFFFF
+                elif op_alu == 0xE:
+                    r = ((q << 4) | 0xF) & 0xFFFF
+                else:
+                    r = ((q << 8) | (q >> 8)) & 0xFFFF
+                fl = self.flags[op_a]
+                fl[4] = 1 if (r & 0x8000) else 0
+                fl[2] = 1 if r == 0 else 0
+                if op_alu in (1, 2, 3, 0xA, 0xD, 0xE, 0xF):
+                    fl[3] = 0
+                    fl[0] = 0
+                    fl[1] = 0
+                elif op_alu in (4, 6, 8):
+                    fl[3] = 1 if r > q else 0
+                elif op_alu in (5, 7, 9):
+                    fl[3] = 1 if r < q else 0
+                elif op_alu == 0xB:
+                    fl[3] = q & 1
+                elif op_alu == 0xC:
+                    fl[3] = 1 if (q & 0x8000) else 0
+                if op_alu in (4, 5, 6, 7, 8, 9):
+                    ov0 = (((q ^ r) & 0x8000) != 0) and ((((q ^ p) >> 15) ^ (op_alu & 1)) != 0)
+                    fl[0] = 1 if ov0 else 0
+                    if ov0:
+                        fl[5] = fl[1] ^ (0 if (r & 0x8000) else 1)
+                        fl[1] ^= 1
+                self.acc[op_a] = r
+            if op_dpl == 1:
+                self.dp = (self.dp & 0xF0) | ((self.dp + 1) & 0xF)
+            elif op_dpl == 2:
+                self.dp = (self.dp & 0xF0) | ((self.dp - 1) & 0xF)
+            elif op_dpl == 3:
+                self.dp &= 0xF0
+            self.dp ^= (op_dph << 4)
+            self.dp &= 0xFF
+            if op_rp:
+                self.rp = (self.rp - 1) & 0x3FF
+
+        if op_instr != 2:
+            if op_dst == 0x6:
+                self.dr = op_id
+                self.rqm = 1
+            elif op_src == 0x8 and op_instr in (0, 1):
+                self.rqm = 1
+            if op_dst == 0x1:
+                self.acc[0] = op_id
+            elif op_dst == 0x2:
+                self.acc[1] = op_id
+            elif op_dst == 0x3:
+                self.tr = op_id
+            elif op_dst == 0x4:
+                self.dp = op_id & 0xFF
+            elif op_dst == 0x5:
+                self.rp = op_id & 0x3FF
+            elif op_dst == 0x7:
+                self.usf1 = (op_id >> 14) & 1
+                self.usf0 = (op_id >> 13) & 1
+                self.dma = (op_id >> 11) & 1
+                self.drc = (op_id >> 10) & 1
+                self.ei = (op_id >> 7) & 1
+                self.p1 = (op_id >> 1) & 1
+                self.p0 = op_id & 1
+            elif op_dst in (0x8, 0x9):
+                self.so = op_id
+            elif op_dst == 0xA:
+                self.k = op_id
+            elif op_dst == 0xB:
+                self.k = op_id
+                self.l = rom_q
+            elif op_dst == 0xC:
+                self.k = self.ram[self.dp & 0xFF]
+                self.l = op_id
+            elif op_dst == 0xD:
+                self.l = op_id
+            elif op_dst == 0xE:
+                self.trb = op_id
+            elif op_dst == 0xF:
+                self.ram[self.dp & 0xFF] = op_id
+
+        if op_instr == 1:
+            self.sp = (self.sp - 1) & 3
+            next_pc = self.stack[self.sp]
+        elif op_instr == 2:
+            if op_brch == 0:
+                next_pc = self.so & 0x7FF
+            elif (op_brch >> 6) == 0b010:
+                csel = (op_brch >> 2) & 0xF
+                pol = (op_brch >> 1) & 1
+                if csel == 0:
+                    cond = self.flags[0][3] ^ (1 - pol)
+                elif csel == 1:
+                    cond = self.flags[1][3] ^ (1 - pol)
+                elif csel == 2:
+                    cond = self.flags[0][2] ^ (1 - pol)
+                elif csel == 3:
+                    cond = self.flags[1][2] ^ (1 - pol)
+                elif csel == 8:
+                    cond = self.flags[0][4] ^ (1 - pol)
+                elif csel == 9:
+                    cond = self.flags[1][4] ^ (1 - pol)
+                elif csel == 15:
+                    cond = self.rqm ^ (1 - pol)
+                else:
+                    cond = 0
+                if cond:
+                    next_pc = op_na
+            elif (op_brch >> 7) == 0b10 and (op_brch & 0x3F) == 0:
+                next_pc = op_na
+                if (op_brch >> 6) & 1:
+                    self.stack[self.sp & 3] = (self.pc + 1) & 0x7FF
+                    self.sp = (self.sp + 1) & 7
+                    if self.sp > self.max_sp:
+                        self.max_sp = self.sp
+                    if self.sp > 4:
+                        raise RuntimeError(f"DSP-4 hardware stack overflow: sp={self.sp}")
+        self.pc = next_pc
+        self.steps += 1
+
+    def wait_rqm(self, max_cyc: int = 50000):
+        for _ in range(max_cyc):
+            if self.rqm == 1:
+                return
+            self.step()
+        raise TimeoutError(f"Timed out waiting for RQM=1 at pc={self.pc:#x}")
+
+    def write_word(self, val: int):
+        self.wait_rqm()
+        self.dr = val & 0xFFFF
+        self.rqm = 0
+        self.step()
+
+    def read_word(self) -> int:
+        self.wait_rqm()
+        v = self.dr
+        self.rqm = 0
+        self.step()
+        return v
+
+    def run_seq(self, ops: list[tuple[str, int]]) -> list[int]:
+        out = []
+        for kind, val in ops:
+            if kind == "W":
+                self.write_word(val)
+            elif kind == "R":
+                out.extend(self.read_word() for _ in range(val))
+            elif kind == "T":
+                for _ in range(val):
+                    self.step()
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Test suite covering all 16 opcodes + boundaries
+# ---------------------------------------------------------------------------
+def build_suite():
+    """Returns list of (name, ops, expected, tol, orig_ops_override_or_None)."""
+    tests = []
+
+    # 1. Boot ready check
+    tests.append(("BOOT_FFFF", [("R", 1)], [0xFFFF], 0, None))
+
+    # 2. OP00 multiply (including 0x8000*0x8000 boundary)
+    for a, b in [(0x1234, 0x0010), (0x8000, 0x8000), (0x7FFF, 0x7FFF), (0xFF00, 0x0002), (0xFFFF, 0x0002)]:
+        lo, hi = ref_op00(a, b)
+        tests.append((f"OP00_{a:04X}_{b:04X}",
+                      [("W", 0x0000), ("W", a), ("W", b), ("R", 3)],
+                      [lo, hi, 0xFFFF], 0,
+                      [("W", 0x0000), ("W", a), ("W", b), ("T", 20), ("R", 3)]))
+
+    # 3. OP0A nibble lerp
+    for a, b, c in [(0x4000, 0x1234, 0x5678), (0x2000, 0x8765, 0x1234), (0x7FFF, 0x0000, 0x7777)]:
+        tests.append((f"OP0A_{a:04X}",
+                      [("W", 0x000A), ("W", a), ("W", b), ("W", c), ("R", 5)],
+                      ref_op0a(a, b, c) + [0xFFFF], 0,
+                      [("W", 0x000A), ("W", a), ("W", b), ("W", c), ("T", 100), ("R", 5)]))
+
+    # 4. OP11 nibble packer
+    for a, b, c, d in [(48, 49, 768, 800), (1500, 2000, 0xFFFF, 100)]:
+        tests.append((f"OP11_{a}",
+                      [("W", 0x0011), ("W", a), ("W", b), ("W", c), ("W", d), ("R", 2)],
+                      [ref_op11(a, b, c, d), 0xFFFF], 0,
+                      [("W", 0x0011), ("W", a), ("W", b), ("W", c), ("W", d), ("T", 100), ("R", 2)]))
+
+    # 5. OP13 reciprocal table (first 16 entries)
+    tests.append(("OP13_16", [("W", 0x0013), ("R", 16)],
+                  [0] + [0x4000 // k for k in range(1, 16)], 0, None))
+
+    # 6. OP0E + OP05 + OP0B (1P/2P visibility + Y=0xE8/E9/EA/-7/-8 + 16/band limit) + OP06
+    ops_b = [("W", 0x000E), ("W", 0x0005)]
+    exp_b = []
+    oam = [0] * 16
+    spr_idx = 0
+    for p0, p1, p2 in [
+        (0x0010, 0x0020, 0x0030), (0xFFF0, 0x0020, 0x0030),
+        (0x0110, 0x00E8, 0x0030), (0x0010, 0x00E9, 0x0030),
+        (0x0010, 0x00EA, 0x0030), (0x0010, 0xFFF9, 0x0030),
+        (0x0010, 0xFFF8, 0x0030),
+    ]:
+        sp0, sp1 = s16(p0), s16(p1)
+        ops_b += [("W", 0x000B), ("W", p0), ("W", p1), ("W", p2)]
+        if sp1 < -7 or sp1 > 0xEA or sp1 == 0xE9:
+            ops_b.append(("R", 1))
+            exp_b.append(0x0000)
+        else:
+            xmsb = 1 if (sp0 < 0 or sp0 >= 256) else 0
+            oam[spr_idx >> 3] |= xmsb << ((spr_idx & 7) * 2)
+            spr_idx += 1
+            ops_b.append(("R", 3))
+            exp_b.extend([0x0001, ((sp1 & 0xFF) << 8) | (sp0 & 0xFF), p2])
+    ops_b += [("W", 0x0006), ("R", 16)]
+    exp_b.extend(oam)
+    tests.append(("OP0E_05_0B_06", ops_b, exp_b, 0, None))
+
+    # 6b. OP03 (1P mode) allows >16 sprites in same band; OP0E (2P) caps at 16
+    ops_cap = [("W", 0x0003), ("W", 0x0005)]
+    exp_cap = []
+    for _ in range(18):
+        ops_cap += [("W", 0x000B), ("W", 0x0010), ("W", 0x0020), ("W", 0x0001), ("R", 3)]
+        exp_cap += [0x0001, 0x2010, 0x0001]
+    ops_cap += [("W", 0x000E), ("W", 0x0005)]
+    for i in range(18):
+        ops_cap += [("W", 0x000B), ("W", 0x0010), ("W", 0x0020), ("W", 0x0001)]
+        if i < 16:
+            ops_cap.append(("R", 3))
+            exp_cap += [0x0001, 0x2010, 0x0001]
+        else:
+            ops_cap.append(("R", 1))
+            exp_cap += [0x0000]
+    tests.append(("OP03_0E_BANDCAP", ops_cap, exp_cap, 0, None))
+
+    # 7. OP09 viewport sprite projector (border + main + clip + end + OP06=0x000A)
+    hdr0 = [0x003C, 0x0039, 0x0000, 0x0000, 0x0078, 0x0004, 0x006C]
+    seg = [0x006C, 0x9000, 0x0010, 0x0033, 0x0033, 0x0040, 0x0040, 0x1D4C, 0x0040, 0x0005, 0x1002]
+    ops_9 = [("W", 0x000E), ("W", 0x0005), ("W", 0x0009)]
+    ops_9 += [("W", w) for w in hdr0 + seg[:9]]
+    ops_9 += [("R", 1), ("W", seg[9]), ("W", seg[10])]
+    # Sprite 1: border + main (y=0x65 >= 0x6C-15=0x5D)
+    ops_9 += [("W", 0x0010), ("W", 0x0020), ("W", 0x0030), ("R", 7)]
+    # Sprite 2: clipped (x=0x3C+0x60=0x9C > 0x78)
+    ops_9 += [("W", 0x0010), ("W", 0x0010), ("W", 0x0060), ("R", 1)]
+    # End segment + end OP09 (real DSP-4 expects 0000 [end list1], 0000 [end list2], 0000 [end seg], 8000)
+    ops_9 += [("W", 0x0000), ("W", 0x0000), ("W", 0x0000), ("W", 0x8000), ("W", 0x0006), ("R", 17)]
+    ops_9_orig = ops_9[:-2] + [("T", 50), ("W", 0x0006), ("R", 17)]
+    exp_9 = [0x0000, 0x0001, 0x6C6C, 0x00EE, 0x0001, 0x656C, 0x1012, 0x0000, 0x0000, 0x000A] + [0] * 15 + [0xFFFF]
+    tests.append(("OP09_BORDER_CLIP_06", ops_9, exp_9, 0, ops_9_orig))
+
+    # 8. OP08 start word + 2-iteration DDA + termination
+    def mk_i45(i39=0x0010, i41=0, i42=0, i43=0, i44=0):
+        return (
+            [0x00FF] * 4 + [0x0000] * 4 + [0x00A6] * 4 + [0x00A5] * 2 + [0x00A7] * 2
+            + [0x0081, 0x007F, 0x0081, 0x007F]
+            + [0x035C, 0x035C, 0x035E, 0x035E]
+            + [0x0033, 0x0033, 0x0033, 0x0033]
+            + [0xFF5B] * 4 + [0x2FC8, 0x0034, 0xFF5C, 0x0035, 0x7FFF]
+            + [0x0000, 0x0033, i39, 0x0033, i41, i42, i43, i44]
+        )
+
+    i45 = mk_i45(i39=0x0000, i41=0x0010, i42=0x0020, i43=0x0030, i44=0x0040)
+    lp0 = [0, 0, 0x2F, 0x10, 0x2E, 0, 0, 0, 0]
+    ops_8 = [("W", 0x0008)] + [("W", w) for w in i45] + [("R", 1)]
+    ops_8 += [("W", w) for w in lp0] + [("R", 1 + 2 * 4 + 1 + 2 * 5)]
+    ops_8 += [("W", 0x8000), ("R", 1)]
+    # Batch 1: (0x90, 0x9E) -> (0x71, 0x6F) in 4 steps (pre-stepped)
+    b1l = dda_q14(0x90, 0x71, 4, pre_step=True)
+    b1r = dda_q14(0x9E, 0x6F, 4, pre_step=True)
+    b2l = dda_q14(0xB0, 0x71, 5, pre_step=True)
+    b2r = dda_q14(0xBE, 0x6F, 5, pre_step=True)
+    exp_8 = [0x9E90, 4]
+    for i in range(4):
+        lv = 0x71 if i == 3 else b1l[i]
+        rv = 0x6F if i == 3 else b1r[i]
+        exp_8 += [0x035C - 4 * i, (rv << 8) | lv]
+    exp_8 += [5]
+    for i in range(5):
+        lv = 0x71 if i == 4 else b2l[i]
+        rv = 0x6F if i == 4 else b2r[i]
+        exp_8 += [0x035E - 4 * i, (rv << 8) | lv]
+    exp_8 += [0x0000]
+    ops_8_orig = ops_8[:-1] + [("T", 50), ("R", 1)]
+    tests.append(("OP08_OFF_DDA", ops_8, exp_8, 1, ops_8_orig))
+
+    # 9. OP01 full 24-step road + d8=0x01C4 + d8=0x0200 pin + 2-segment + OP0D
+    base_op01 = [
+        0x0000, 0x0033, 0x0033, 0xFFCB, 0x00BF, 0x00DC, 0x0010, 0x0010,
+        0x0180, 0x0010, 0x00C0, 0x0000, 0x0000, 0x0000, 0x0000, 0x457B,
+        0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    ]
+    v1_01 = dda_q14(-29, -93, 24)
+    v2_01 = dda_q14(0x0300, 0x0288, 24)
+    exp_01 = [0x0010, 0x0008, 0x0033, 0x001B, 0x0018]
+    for i in range(24):
+        exp_01 += [u16(0x0010 - 4 * i), u16(v1_01[i]), u16(v2_01[i])]
+    ops_01 = [("W", 0x0001)] + [("W", w) for w in base_op01] + [("R", len(exp_01))]
+    ops_01 += [("W", 0x8000), ("R", 1)]
+    ops_01_orig = ops_01[:-1] + [("T", 50), ("R", 1)]
+    tests.append(("OP01_FULL_24", ops_01, exp_01 + [0xFFFF], 1, ops_01_orig))
+
+    # OP01 d8=0x0200 pinned to 0x0380
+    d_pin = list(base_op01)
+    d_pin[8] = 0x0200
+    ops_pin = [("W", 0x0001)] + [("W", w) for w in d_pin] + [("R", 5 + 3 * 24)]
+    exp_pin = [0x0010, 0x0008, 0x0033, 0x001B, 0x0018]
+    for i in range(24):
+        exp_pin += [u16(0x0010 - 4 * i), u16(v1_01[i]), 0x0380]
+    tests.append(("OP01_D8_200_PIN", ops_pin, exp_pin, 1, None))
+
+    # OP0D (21 inputs)
+    ops_0d = [("W", 0x000D)] + [("W", w) for w in base_op01[:21]] + [("R", 11)]
+    tests.append(("OP0D_HEAD", ops_0d, exp_01[:11], 1, None))
+
+    # 10. OP0F shading (incl. 0x8001) + 0x8001 split-road branch
+    e6 = 0x0008
+    sh_ws = [0x0000, 0x0001, 0x8001, 0x7FFF]
+    ops_0f = [("W", 0x000F), ("W", e6)] + [("W", w) for w in base_op01] + [("R", 5)]
+    ops_0f_orig = [("W", 0x000F), ("W", e6), ("T", 20)] + [("W", w) for w in base_op01] + [("R", 5)]
+    exp_0f = [0x0010, 0x0008, 0x0033, 0x001B, 0x0018]
+    for w0 in sh_ws:
+        ops_0f += [("W", w0), ("W", 0x0000), ("R", 1)]
+        ops_0f_orig += [("W", w0), ("R", 1), ("W", 0x0000), ("R", 1)]
+        exp_0f.append(ref_op0f_shade(w0, e6))
+    ops_0f += [("R", 72), ("W", 0x8001), ("W", 0x0008), ("W", 0x0010), ("W", 0x0020)]
+    ops_0f += [("W", 0x2FAF), ("W", 0x0000), ("W", 0x0000), ("W", 0x0000), ("R", 5)]
+    ops_0f_orig += [("R", 72), ("W", 0x8001), ("W", 0x0008), ("W", 0x0010), ("W", 0x0020)]
+    ops_0f_orig += [("W", 0x2FAF), ("W", 0x0000), ("W", 0x0000), ("W", 0x0000), ("R", 5)]
+    exp_0f += exp_01[5:] + [0x0040, 0x0017, 0x0033, 0x0012, 0x0009]
+    # Note: real dsp4.rom echoes w0 before shaded word on OP0F/OP10; strip echo in orig comparator
+    tests.append(("OP0F_SHADE_SPLIT", ops_0f, exp_0f, 1, ops_0f_orig))
+
+    # 11. OP07 2-segment + OP10 shading
+    op07_17 = [
+        0x0000, 0x0033, 0x0033, 0xFFCB, 0x00BF, 0x00DC, 0x0010, 0x0010,
+        0x0180, 0x0010, 0x00C0, 0x457B, 0x0030, 0x0000, 0x0000, 0x0000, 0x0000,
+    ]
+    ops_07 = [("W", 0x0007)] + [("W", w) for w in op07_17] + [("R", 3 + 3 * 3)]
+    ops_07 += [("W", 0x2FAF), ("W", 0x0003), ("W", 0x0000), ("W", 0x0000), ("W", 0x0000), ("W", 0x0000), ("R", 9)]
+    exp_07_s1 = [0x0000, 0x0030, 0x0003]
+    v1_7 = dda_q14(-29, -114, 3)
+    v2_7 = dda_q14(0x0300, 0x0280, 3)
+    for i in range(3):
+        exp_07_s1 += [u16(0x0010 - 4 * i), u16(v1_7[i]), u16(v2_7[i])]
+    exp_07_s2 = [0x0000, 0x0003, 0x002D, 0x0004, u16(-114), 0x0280, 0x0000, u16(-114), 0x0280]
+    tests.append(("OP07_2SEG", ops_07, exp_07_s1 + exp_07_s2, 1, None))
+
+    ops_10 = [("W", 0x0010), ("W", 0x0008)] + [("W", w) for w in op07_17] + [("R", 3)]
+    ops_10_orig = [("W", 0x0010), ("W", 0x0008), ("T", 20)] + [("W", w) for w in op07_17] + [("R", 3)]
+    exp_10 = [0x0000, 0x0030, 0x0003]
+    for w0 in (0x0000, 0x4000, 0x8001, 0x7FFF):
+        ops_10 += [("W", w0), ("W", 0x0000), ("R", 1)]
+        ops_10_orig += [("W", w0), ("R", 1), ("W", 0x0000), ("R", 1)]
+        exp_10.append(ref_op0f_shade(w0, 0x0008))
+    tests.append(("OP10_SHADE", ops_10, exp_10, 0, ops_10_orig))
+
+    return tests
+
+
+def check_results(suite, got_all, label: str) -> int:
+    ok = bad = 0
+    for (name, _ops, exp, tol, _), got in zip(suite, got_all):
+        if len(got) != len(exp):
+            bad += 1
+            print(f"FAIL [{label}] {name}: len exp={len(exp)} got={len(got)}")
+            print(f"  exp={[f'{x:04X}' for x in exp[:16]]}")
+            print(f"  got={[f'{x:04X}' for x in got[:16]]}")
+            continue
+        mx = 0
+        for a, b in zip(exp, got):
+            if a == b:
+                continue
+            if name.startswith("OP08_"):
+                dh = abs(((a >> 8) & 0xFF) - ((b >> 8) & 0xFF))
+                dl = abs((a & 0xFF) - (b & 0xFF))
+                mx = max(mx, dh, dl)
+            else:
+                mx = max(mx, abs(s16(a) - s16(b)))
+        if mx <= tol:
+            ok += 1
+        else:
+            bad += 1
+            print(f"FAIL [{label}] {name}: max_err={mx} (tol={tol})")
+            diffs = [(i, f"{a:04X}", f"{b:04X}") for i, (a, b) in enumerate(zip(exp, got)) if a != b]
+            print(f"  first diffs: {diffs[:10]}")
+    print(f"[{label}] {ok}/{ok+bad} PASSED ({bad} failed)")
+    return 0 if bad == 0 else 1
+
+
+def run_python_sim() -> int:
+    prog = dsp4_clean.build_program()
+    data = dsp4_clean.build_data()
+    suite = build_suite()
+    got_all = []
+    max_sp = 0
+    for name, ops, _exp, _tol, _ in suite:
+        sim = DSP4Sim(prog, data)
+        try:
+            got = sim.run_seq(ops)
+        except Exception as e:
+            print(f"ERR  [python] {name}: {e} (pc={sim.pc:#x}, steps={sim.steps}, rqm={sim.rqm})")
+            return 1
+        max_sp = max(max_sp, sim.max_sp)
+        got_all.append(got)
+    rc = check_results(suite, got_all, "python")
+    print(f"max_sp = {max_sp}/4")
+    if max_sp > 4:
+        return 1
+    return rc
+
+
+# ---------------------------------------------------------------------------
+# GHDL testbench (VER="011", built-in + USE_USER_ROM 0 -> 1 -> 0 switch test)
+# ---------------------------------------------------------------------------
+TB_DSP4 = """
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+use std.textio.all;
+use ieee.std_logic_textio.all;
+
+entity tb_dsp4 is
+    generic (
+        USE_USER : integer := 0;
+        ROM_FILE : string := "user.vec";
+        CMD_FILE : string := "cmds4.vec";
+        OUT_FILE : string := "out4.vec"
+    );
+end tb_dsp4;
+
+architecture sim of tb_dsp4 is
+    signal clk : std_logic := '0';
+    signal ce  : std_logic := '0';
+    signal rst_n : std_logic := '0';
+    signal a0 : std_logic := '0';
+    signal di : std_logic_vector(7 downto 0) := (others => '0');
+    signal do_sig : std_logic_vector(7 downto 0);
+    signal cs_n, rd_n, wr_n : std_logic := '1';
+    signal use_user_s : std_logic := '0';
+    signal ld_addr : std_logic_vector(12 downto 0) := (others => '0');
+    signal ld_data : std_logic_vector(15 downto 0) := (others => '0');
+    signal ld_wr : std_logic := '0';
+    signal done : boolean := false;
+begin
+    clk <= not clk after 20 ns when not done else '0';
+    use_user_s <= '1' when USE_USER /= 0 else '0';
+
+    dut : entity work.DSPn
+    port map(
+        CLK => clk, CE => ce, RST_N => rst_n, ENABLE => '1',
+        A0 => a0, DI => di, DO => do_sig, CS_N => cs_n, RD_N => rd_n, WR_N => wr_n,
+        DP_ADDR => (others => '0'), DP_SEL => '0', VER => "011",
+        USE_USER_ROM => use_user_s,
+        ROM_LD_ADDR => ld_addr, ROM_LD_DATA => ld_data, ROM_LD_WR => ld_wr,
+        SS_BUSY => '0', CA => (others => '0'), SS_RAM_A => (others => '0'),
+        SS_RAM_WR => '0', SS_RAM_SEL => '0', SS_REGS_SEL => '0',
+        SS_DI => (others => '0'), SS_DO => open
+    );
+
+    process
+        file f_rom, f_cmd, f_out : text;
+        variable l, ol : line;
+        variable a16, d16, w16 : std_logic_vector(15 downto 0);
+        variable op : character;
+        variable n, c : integer;
+        variable ok : boolean;
+
+        procedure tick(en : std_logic) is
+        begin
+            ce <= en; wait until rising_edge(clk); ce <= '0'; wait until rising_edge(clk);
+        end procedure;
+        procedure sr_rd(variable v : out std_logic_vector(7 downto 0)) is
+        begin
+            cs_n <= '0'; a0 <= '1'; rd_n <= '0'; wr_n <= '1';
+            tick('0'); tick('0'); v := do_sig; rd_n <= '1'; tick('0'); cs_n <= '1';
+        end procedure;
+        procedure dr_rd(variable v : out std_logic_vector(7 downto 0)) is
+        begin
+            cs_n <= '0'; a0 <= '0'; rd_n <= '0'; wr_n <= '1';
+            tick('0'); tick('0'); v := do_sig; rd_n <= '1'; tick('0'); cs_n <= '1';
+        end procedure;
+        procedure dr_wr(v : std_logic_vector(7 downto 0)) is
+        begin
+            cs_n <= '0'; a0 <= '0'; di <= v; wr_n <= '0'; rd_n <= '1';
+            tick('0'); tick('0'); wr_n <= '1'; tick('0'); cs_n <= '1';
+        end procedure;
+        procedure wait_rqm(max_t : integer; variable got : out boolean) is
+            variable s : std_logic_vector(7 downto 0);
+            variable k : integer := 0;
+        begin
+            got := false;
+            loop
+                sr_rd(s);
+                if s(7) = '1' then got := true; exit; end if;
+                exit when k >= max_t;
+                tick('1'); k := k + 1;
+            end loop;
+        end procedure;
+    begin
+        rst_n <= '0'; ce <= '0'; wait until rising_edge(clk);
+        if USE_USER /= 0 then
+            file_open(f_rom, ROM_FILE, read_mode);
+            while not endfile(f_rom) loop
+                readline(f_rom, l); hread(l, a16); hread(l, d16);
+                ld_addr <= a16(12 downto 0); ld_data <= d16; ld_wr <= '1';
+                wait until rising_edge(clk);
+            end loop;
+            ld_wr <= '0'; file_close(f_rom);
+        end if;
+        rst_n <= '1';
+        for i in 1 to 20 loop tick('1'); end loop;
+
+        file_open(f_cmd, CMD_FILE, read_mode);
+        file_open(f_out, OUT_FILE, write_mode);
+        while not endfile(f_cmd) loop
+            readline(f_cmd, l);
+            next when l'length = 0;
+            read(l, op);
+            if op = 'K' then
+                write(ol, string'("K")); write(ol, l.all); writeline(f_out, ol);
+            elsif op = 'Z' then
+                rst_n <= '0'; for i in 1 to 4 loop wait until rising_edge(clk); end loop;
+                rst_n <= '1'; for i in 1 to 20 loop tick('1'); end loop;
+            elsif op = 'W' then
+                hread(l, w16); wait_rqm(4000, ok);
+                if ok then
+                    dr_wr(w16(7 downto 0)); tick('1'); dr_wr(w16(15 downto 8)); tick('1');
+                else
+                    write(ol, string'("TOUT_W")); writeline(f_out, ol);
+                end if;
+            elsif op = 'T' then
+                read(l, n); for i in 1 to n loop tick('1'); end loop;
+            elsif op = 'R' then
+                read(l, n); write(ol, string'("R"));
+                for i in 1 to n loop
+                    wait_rqm(4000, ok);
+                    if ok then
+                        dr_rd(w16(7 downto 0)); tick('1'); dr_rd(w16(15 downto 8)); tick('1');
+                        write(ol, string'(" ")); hwrite(ol, w16);
+                    else
+                        write(ol, string'(" DEAD"));
+                    end if;
+                end loop;
+                writeline(f_out, ol);
+            end if;
+        end loop;
+        file_close(f_cmd); file_close(f_out);
+        done <= true; wait;
+    end process;
+end sim;
+"""
+
+TB_SWITCH_DSP4 = """
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+use std.textio.all;
+use ieee.std_logic_textio.all;
+
+entity tb_switch_dsp4 is
+    generic (ROM_FILE : string := "user.vec");
+end tb_switch_dsp4;
+
+architecture sim of tb_switch_dsp4 is
+    signal clk, ce, rst_n, a0, use_user, ld_wr : std_logic := '0';
+    signal cs_n, rd_n, wr_n : std_logic := '1';
+    signal di, do_sig : std_logic_vector(7 downto 0) := (others => '0');
+    signal ld_addr : std_logic_vector(12 downto 0) := (others => '0');
+    signal ld_data : std_logic_vector(15 downto 0) := (others => '0');
+    signal done : boolean := false;
+begin
+    clk <= not clk after 20 ns when not done else '0';
+
+    dut : entity work.DSPn
+    port map(
+        CLK => clk, CE => ce, RST_N => rst_n, ENABLE => '1',
+        A0 => a0, DI => di, DO => do_sig, CS_N => cs_n, RD_N => rd_n, WR_N => wr_n,
+        DP_ADDR => (others => '0'), DP_SEL => '0', VER => "011",
+        USE_USER_ROM => use_user,
+        ROM_LD_ADDR => ld_addr, ROM_LD_DATA => ld_data, ROM_LD_WR => ld_wr,
+        SS_BUSY => '0', CA => (others => '0'), SS_RAM_A => (others => '0'),
+        SS_RAM_WR => '0', SS_RAM_SEL => '0', SS_REGS_SEL => '0',
+        SS_DI => (others => '0'), SS_DO => open
+    );
+
+    process
+        file f_rom : text;
+        variable l : line;
+        variable a16, d16, w : std_logic_vector(15 downto 0);
+        procedure tick(en : std_logic) is
+        begin
+            ce <= en; wait until rising_edge(clk); ce <= '0'; wait until rising_edge(clk);
+        end procedure;
+        procedure sr_rd(variable v : out std_logic_vector(7 downto 0)) is
+        begin
+            cs_n <= '0'; a0 <= '1'; rd_n <= '0'; wr_n <= '1';
+            tick('0'); tick('0'); v := do_sig; rd_n <= '1'; tick('0'); cs_n <= '1';
+        end procedure;
+        procedure dr_rd(variable v : out std_logic_vector(7 downto 0)) is
+        begin
+            cs_n <= '0'; a0 <= '0'; rd_n <= '0'; wr_n <= '1';
+            tick('0'); tick('0'); v := do_sig; rd_n <= '1'; tick('0'); cs_n <= '1';
+        end procedure;
+        procedure read_boot_word(variable v : out std_logic_vector(15 downto 0)) is
+            variable s : std_logic_vector(7 downto 0);
+        begin
+            v := x"DEAD";
+            for i in 1 to 2000 loop
+                sr_rd(s);
+                if s(7) = '1' then
+                    dr_rd(v(7 downto 0)); tick('1'); dr_rd(v(15 downto 8)); tick('1');
+                    exit;
+                end if;
+                tick('1');
+            end loop;
+        end procedure;
+    begin
+        -- Load user ROM (copy of clean DSP-4 with boot word patched to 0x1234)
+        file_open(f_rom, ROM_FILE, read_mode);
+        while not endfile(f_rom) loop
+            readline(f_rom, l); hread(l, a16); hread(l, d16);
+            ld_addr <= a16(12 downto 0); ld_data <= d16; ld_wr <= '1';
+            wait until rising_edge(clk);
+        end loop;
+        ld_wr <= '0'; file_close(f_rom);
+        -- Verify USE_USER_ROM 0 -> 1 -> 0 returns FFFF -> 1234 -> FFFF
+        for phase in 0 to 2 loop
+            if phase = 1 then use_user <= '1'; else use_user <= '0'; end if;
+            rst_n <= '0'; for i in 1 to 4 loop wait until rising_edge(clk); end loop;
+            rst_n <= '1'; for i in 1 to 20 loop tick('1'); end loop;
+            read_boot_word(w);
+            if phase = 1 then
+                assert w = x"1234" report "SWITCH_DSP4 phase 1 expected 1234 got " & to_hstring(w) severity failure;
+            else
+                assert w = x"FFFF" report "SWITCH_DSP4 phase " & integer'image(phase) & " expected FFFF got " & to_hstring(w) severity failure;
+            end if;
+        end loop;
+        report "SWITCH_DSP4_PASS" severity note;
+        done <= true; wait;
+    end process;
+end sim;
+"""
+
+
+def _run_ghdl(original_path: Path | None) -> int:
+    suite = build_suite()
+    prog_clean = dsp4_clean.build_program()
+    data_clean = dsp4_clean.build_data()
+
+    with tempfile.TemporaryDirectory(prefix="dsp4_ghdl_") as tmpdir:
+        tmp = Path(tmpdir)
+        (tmp / "sim_ram.vhd").write_text(test_dsp1.SIM_RAM_VHD)
+        (tmp / "DSPn.vhd").write_bytes((ROOT / "rtl/chip/DSP/DSPn.vhd").read_bytes())
+        mif_dir = tmp / "rtl/chip/DSP"
+        mif_dir.mkdir(parents=True, exist_ok=True)
+        for fn in ["dsp1_clean_p.mif", "dsp1_clean_d.mif", "dsp2_clean_p.mif", "dsp2_clean_d.mif",
+                   "dsp4_clean_p.mif", "dsp4_clean_d.mif", "st010_clean_p.mif", "st010_clean_d.mif"]:
+            (mif_dir / fn).write_bytes((ROOT / "rtl/chip/DSP" / fn).read_bytes())
+        (tmp / "tb_dsp4.vhd").write_text(TB_DSP4)
+        (tmp / "tb_switch_dsp4.vhd").write_text(TB_SWITCH_DSP4)
+
+        # Build vector file (use real-chip timing/echo drain when running --original)
+        lines = []
+        for name, ops, _exp, _tol, orig_ops in suite:
+            seq = orig_ops if (original_path is not None and orig_ops is not None) else ops
+            lines.append(f"K {name}")
+            lines.append("Z")
+            for kind, val in seq:
+                if kind == "W":
+                    lines.append(f"W {val:04X}")
+                elif kind == "R":
+                    lines.append(f"R {val}")
+                elif kind == "T":
+                    lines.append(f"T {val}")
+        (tmp / "cmds4.vec").write_text("\n".join(lines) + "\n")
+
+        user_vec = tmp / "user.vec"
+        if original_path is not None:
+            prog_o, data_o = test_dsp1.load_original_rom(original_path)
+            test_dsp1.write_load_vec(user_vec, prog_o, data_o)
+        else:
+            synth_prog = list(prog_clean)
+            ld_ffff = (0b11 << 22) | (0xFFFF << 6) | 0x6  # LD DR, 0xFFFF
+            for idx, ins in enumerate(synth_prog):
+                if ins == ld_ffff:
+                    synth_prog[idx] = (0b11 << 22) | (0x1234 << 6) | 0x6
+                    break
+            test_dsp1.write_load_vec(user_vec, synth_prog, data_clean)
+
+        cmd = (
+            "ghdl -a --std=08 -frelaxed --workdir=/work /work/sim_ram.vhd /work/DSPn.vhd "
+            "/work/tb_dsp4.vhd /work/tb_switch_dsp4.vhd && "
+            "ghdl -e --std=08 -frelaxed --workdir=/work tb_dsp4 && "
+            f"ghdl -r --std=08 -frelaxed --workdir=/work tb_dsp4 "
+            f"-gUSE_USER={'1' if original_path is not None else '0'} "
+            "-gROM_FILE=/work/user.vec -gCMD_FILE=/work/cmds4.vec -gOUT_FILE=/work/out4.vec "
+            "--stop-time=500ms"
+        )
+        if original_path is None:
+            cmd += (
+                " && ghdl -e --std=08 -frelaxed --workdir=/work tb_switch_dsp4 && "
+                "ghdl -r --std=08 -frelaxed --workdir=/work tb_switch_dsp4 "
+                "-gROM_FILE=/work/user.vec --stop-time=5ms"
+            )
+        res = subprocess.run(
+            ["nice", "-n", "19", "docker", "run", "--rm", "--cpus=1", "--memory=1g",
+             "-v", f"{tmp}:/work", "-w", "/work", GHDL_IMAGE, "bash", "-lc", cmd],
+            capture_output=True, text=True, check=False,
+        )
+        # Immediately remove temporary user.vec
+        if user_vec.exists():
+            user_vec.unlink()
+        if res.returncode != 0:
+            print(res.stdout[-2000:])
+            print(res.stderr[-2000:], file=sys.stderr)
+            return res.returncode
+
+        out_map = {}
+        cur = None
+        for ln in (tmp / "out4.vec").read_text().splitlines():
+            if ln.startswith("K "):
+                cur = ln[2:].strip()
+                out_map[cur] = []
+            elif cur and ln.startswith("R "):
+                out_map[cur].extend(int(t, 16) for t in ln.split()[1:])
+
+        label = "ghdl-original" if original_path is not None else "ghdl-clean"
+        got_all = []
+        for name, _ops, _exp, _tol, _orig_ops in suite:
+            g = out_map.get(name, [])
+            if original_path is not None:
+                # Strip real-chip SRC_DR echo words emitted during OP0F/OP10 shading pairs
+                if name == "OP0F_SHADE_SPLIT" and len(g) == 90:
+                    g = g[:5] + [g[6], g[8], g[10], g[12]] + g[13:]
+                elif name == "OP10_SHADE" and len(g) == 11:
+                    g = g[:3] + [g[4], g[6], g[8], g[10]]
+            got_all.append(g)
+        rc = check_results(suite, got_all, label)
+        if original_path is None:
+            if "SWITCH_DSP4_PASS" not in res.stdout + res.stderr:
+                print("FAIL: SWITCH_DSP4_PASS not seen")
+                return 1
+            print("SWITCH_DSP4_PASS")
+        return rc
+
+
+def main() -> int:
+    if "--original" in sys.argv:
+        idx = sys.argv.index("--original")
+        if idx + 1 >= len(sys.argv):
+            print("usage: test_dsp4.py --original PATH", file=sys.stderr)
+            return 2
+        return _run_ghdl(Path(sys.argv[idx + 1]))
+    if "--ghdl" in sys.argv:
+        return _run_ghdl(None)
+    return run_python_sim()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

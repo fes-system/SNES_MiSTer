@@ -7,6 +7,8 @@ set_global_assignment -name MIF_FILE [file join $::quartus(qip_path) DSP/dsp1_cl
 set_global_assignment -name MIF_FILE [file join $::quartus(qip_path) DSP/dsp1_clean_d.mif ]
 set_global_assignment -name MIF_FILE [file join $::quartus(qip_path) DSP/dsp2_clean_p.mif ]
 set_global_assignment -name MIF_FILE [file join $::quartus(qip_path) DSP/dsp2_clean_d.mif ]
+set_global_assignment -name MIF_FILE [file join $::quartus(qip_path) DSP/dsp4_clean_p.mif ]
+set_global_assignment -name MIF_FILE [file join $::quartus(qip_path) DSP/dsp4_clean_d.mif ]
 set_global_assignment -name MIF_FILE [file join $::quartus(qip_path) DSP/st010_clean_p.mif ]
 set_global_assignment -name MIF_FILE [file join $::quartus(qip_path) DSP/st010_clean_d.mif ]
 set_global_assignment -name VHDL_FILE [file join $::quartus(qip_path) DSP/DSP_LHRomMap.vhd ]

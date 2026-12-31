@@ -80,7 +80,7 @@ sizes = [8192, 10240]
 [[firmware.slots]]
 id = "snes_dsp4"
 required = false
-delivery = "mister-snes-chip"
+delivery = "mister-snes-chip-optional"
 
 [[firmware.slots.files]]
 role = "dsp4"
