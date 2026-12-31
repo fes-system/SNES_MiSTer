@@ -592,6 +592,12 @@ def build_suite():
     ops_0f_c0_orig = [("W", 0x000F), ("W", 0x001F), ("T", 20)] + [("W", w) for w in d_cnt0] + [("R", 5), ("W", 0x8000), ("T", 50), ("R", 1)]
     tests.append(("OP0F_CNT0_SKIP", ops_0f_c0, [0x0010, 0x000F, 0x0033, 0x0032, 0x0000, 0xFFFF], 0, ops_0f_c0_orig))
 
+    # OP0F with 0x8001 split on final slice immediately followed by 0x8000
+    ops_0f_s8 = [("W", 0x000F), ("W", 0x8000)] + [("W", w) for w in base_op01] + [("R", 5 + 72)]
+    ops_0f_s8 += [("W", 0x8001), ("W", 0x0008), ("W", 0x0010), ("W", 0x0020), ("W", 0x8000), ("R", 1)]
+    ops_0f_s8_orig = ops_0f_s8[:2] + [("T", 20)] + ops_0f_s8[2:-1] + [("T", 50), ("R", 1)]
+    tests.append(("OP0F_SPLIT_THEN_8000", ops_0f_s8, exp_01 + [0xFFFF], 1, ops_0f_s8_orig))
+
     # 11. OP07 2-segment + OP10 shading (non-zero w1 fog lerp + e6=0x8000 skip)
     op07_17 = [
         0x0000, 0x0033, 0x0033, 0xFFCB, 0x00BF, 0x00DC, 0x0010, 0x0010,
@@ -808,6 +814,258 @@ def test_cycle_budgets(prog: list[int], data: list[int]) -> int:
     return 0 if bad == 0 else 1
 
 
+def test_unpolled_tg3000_replay(prog: list[int], data: list[int]) -> int:
+    """Strict cycle-accurate unpolled 65C816 bus replay matching TG3000 FastROM gaps.
+
+    Every unpolled write/read steps exact DSP cycles WITHOUT polling RQM and asserts
+    sim.rqm == 1 right before the bus transfer completes. A single late arm or overrun
+    fails immediately.
+    """
+    failed = [0]
+    checked = [0]
+
+    class StrictReplay:
+        def __init__(self, tag: str):
+            self.tag = tag
+            self.sim = DSP4Sim(prog, data)
+            # Boot FFFF consumed by TG3000 before first command
+            v, _ = self.sim.read_word()
+            assert v == 0xFFFF
+
+        def poll_read(self, label: str) -> int:
+            v, _ = self.sim.read_word()
+            return v
+
+        def poll_write(self, val: int):
+            self.sim.write_word(val)
+
+        def uwrite(self, val: int, gap_cyc: int, label: str):
+            for _ in range(gap_cyc):
+                self.sim.step()
+            checked[0] += 1
+            if self.sim.rqm != 1:
+                print(f"  FAIL replay [{self.tag}] W {val:04X} ({label}) after {gap_cyc} cyc: RQM=0 (pc={self.sim.pc:#x})")
+                failed[0] += 1
+                self.sim.wait_rqm()
+            self.sim.dr = val & 0xFFFF
+            self.sim.rqm = 0
+            self.sim.step()
+
+        def uread(self, gap_cyc: int, label: str, exp: int | None = None) -> int:
+            for _ in range(gap_cyc):
+                self.sim.step()
+            checked[0] += 1
+            if self.sim.rqm != 1:
+                print(f"  FAIL replay [{self.tag}] R ({label}) after {gap_cyc} cyc: RQM=0 (pc={self.sim.pc:#x})")
+                failed[0] += 1
+                self.sim.wait_rqm()
+            v = self.sim.dr
+            self.sim.rqm = 0
+            self.sim.step()
+            if exp is not None and v != exp:
+                print(f"  FAIL replay [{self.tag}] R ({label}): exp={exp:04X} got={v:04X}")
+                failed[0] += 1
+            return v
+
+    base_op01 = [
+        0x0000, 0x0033, 0x0033, 0xFFCB, 0x00BF, 0x00DC, 0x0010, 0x0010,
+        0x0180, 0x0010, 0x00C0, 0x0000, 0x0000, 0x0000, 0x0000, 0x457B,
+        0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    ]
+    op07_17 = [
+        0x0000, 0x0033, 0x0033, 0xFFCB, 0x00BF, 0x00DC, 0x0010, 0x0010,
+        0x0180, 0x0010, 0x00C0, 0x457B, 0x0030, 0x0000, 0x0000, 0x0000, 0x0000,
+    ]
+
+    # 1. OP0F 1P full screen (05:b533): both daytime (e4=0x8000) and night/fog (e4=0x001F) + 0x8001 + 0x8000
+    for tag, e4 in [("OP0F_1P_day", 0x8000), ("OP0F_1P_fog", 0x001F)]:
+        r = StrictReplay(tag)
+        r.poll_write(0x000F)
+        r.uwrite(e4, 20, "e4")
+        r.uwrite(base_op01[0], 24, "d0")
+        for i, w in enumerate(base_op01[1:], 1):
+            r.uwrite(w, 12, f"d{i}")
+        r.uread(34, "out0", 0x0010)
+        r.uread(25, "out1", 0x0008)
+        r.uread(25, "out2", 0x0033)
+        r.uread(25, "out3", 0x001B)
+        cnt = r.poll_read("cnt")
+        assert cnt == 24
+        if (e4 & 0x8000) == 0:
+            for pi, (w0, w1) in enumerate([(0x4000, 0x7FFF), (0x2000, 0x03E0), (0x6000, 0x7C00), (0x0000, 0x3DEF)]):
+                r.uwrite(w0, 20, f"sh{pi}_w0")
+                r.uwrite(w1, 20, f"sh{pi}_w1")
+                r.uread(29, f"sh{pi}_out", ref_op0f_shade(w0, w1, e4))
+        # Replay unpolled triplet reads (12/24/36 cyc); wait first triplet X via poll ($c000 at 03:d0c3)
+        for i in range(cnt):
+            if i == 0:
+                r.poll_read("t0_x")
+            else:
+                r.uread(36, f"t{i}_x")
+            r.uread(12, f"t{i}_v1")
+            r.uread(24, f"t{i}_v2")
+        # 0x8001 split followed immediately by 0x8000 exit
+        r.uwrite(0x8001, 24, "8001")
+        r.uwrite(0x0008, 12, "off")
+        r.uwrite(0x0010, 12, "a")
+        r.uwrite(0x0020, 12, "b")
+        r.uwrite(0x8000, 32, "8000")
+        assert r.poll_read("ffff") == 0xFFFF
+
+    # 2. OP10 1P full screen (05:b957): both daytime and fog
+    for tag, e4 in [("OP10_1P_day", 0x8000), ("OP10_1P_fog", 0x7FFF)]:
+        r = StrictReplay(tag)
+        r.poll_write(0x0010)
+        r.uwrite(e4, 20, "e4")
+        r.uwrite(op07_17[0], 24, "d0")
+        for i, w in enumerate(op07_17[1:], 1):
+            r.uwrite(w, 12, f"d{i}")
+        r.uread(34, "out1", 0x0000)
+        r.uread(25, "out3", 0x0030)
+        cnt = r.poll_read("cnt")
+        assert cnt == 3
+        if (e4 & 0x8000) == 0:
+            for pi, (w0, w1) in enumerate([(0x2000, 0x0000), (0x4000, 0x0000), (0x6000, 0x0000), (0x7FFF, 0x1234)]):
+                r.uwrite(w0, 20, f"sh{pi}_w0")
+                r.uwrite(w1, 20, f"sh{pi}_w1")
+                r.uread(29, f"sh{pi}_out", ref_op0f_shade(w0, w1, e4))
+        for i in range(cnt):
+            if i == 0:
+                r.poll_read("t0_x")     # polled at 03:d98d
+            else:
+                r.uread(36, f"t{i}_x")
+            r.uread(12, f"t{i}_v1")
+            r.uread(24, f"t{i}_v2")
+        r.uwrite(0x8000, 24, "8000")
+        assert r.poll_read("ffff") == 0xFFFF
+
+    # 3. OP0D tight caller (05:a8e2: cmd -> 22 -> d0..d20 -> out0..out3)
+    r = StrictReplay("OP0D_tight")
+    r.poll_write(0x000D)
+    r.uwrite(base_op01[0], 22, "d0")
+    for i, w in enumerate(base_op01[1:21], 1):
+        r.uwrite(w, 12, f"d{i}")
+    r.uread(34, "out0", 0x0010)
+    r.uread(25, "out1", 0x0008)
+    r.uread(25, "out2", 0x0033)
+    r.uread(25, "out3", 0x001B)
+    assert r.poll_read("cnt") == 24
+
+    # 4. OP08 (01:8617: cmd -> 18 -> 45 init words at 12 cyc -> sw -> lp -> 17/31 cyc -> 8000 -> 12 -> 0000)
+    r = StrictReplay("OP08_1P")
+    r.poll_write(0x0008)
+    i45 = (
+        [0x00FF] * 4 + [0x0000] * 4 + [0x00A6] * 4 + [0x00A5] * 2 + [0x00A7] * 2
+        + [0x0081, 0x007F, 0x0081, 0x007F]
+        + [0x035C, 0x035C, 0x035E, 0x035E]
+        + [0x0033, 0x0033, 0x0033, 0x0033]
+        + [0xFF5B] * 4 + [0x2FC8, 0x0034, 0xFF5C, 0x0035, 0x7FFF]
+        + [0x0000, 0x0033, 0x0000, 0x0033, 0x0010, 0x0020, 0x0030, 0x0040]
+    )
+    r.uwrite(i45[0], 18, "init0")
+    for i, w in enumerate(i45[1:], 1):
+        r.uwrite(w, 12, f"init{i}")
+    assert r.poll_read("sw") == 0x9E90
+    r.poll_write(0)                     # polled at 01:8790 before lp0
+    for i, w in enumerate([0, 0x2F, 0x10, 0x2E, 0, 0, 0, 0], 1):
+        r.uwrite(w, 12, f"lp{i}")
+    n1 = r.poll_read("n1")
+    assert n1 == 4
+    for i in range(n1):
+        if i == 0:
+            r.uread(36, f"b1_{i}_a")    # 01:89fa..8a04: BEQ+NOP+NOP+DEY+BEQ+LDX (~36 cyc)
+        else:
+            r.uread(31, f"b1_{i}_a")
+        r.uread(17, f"b1_{i}_d")
+    n2 = r.poll_read("n2")
+    assert n2 == 5
+    for i in range(n2):
+        if i == 0:
+            r.uread(36, f"b2_{i}_a")
+        else:
+            r.uread(31, f"b2_{i}_a")
+        r.uread(17, f"b2_{i}_d")
+    r.uwrite(0x8000, 50, "8000")        # 01:8a45 STA + RTS + LDX/CPX/BEQ + LDA# + STA (~50 cyc)
+    r.uread(12, "0000", 0x0000)
+    assert r.poll_read("ffff") == 0xFFFF
+
+    # 5. OP09 (02:cc8c + 02:bf66 + 02:cb89 + 02:de7d)
+    r = StrictReplay("OP09_1P")
+    r.poll_write(0x0009)
+    hdr0 = [0x003C, 0x0039, 0x0000, 0x0000, 0x0078, 0x0004, 0x006C]
+    r.uwrite(hdr0[0], 18, "h0")
+    for i, w in enumerate(hdr0[1:], 1):
+        r.uwrite(w, 12, f"h{i}")
+    # Empty typ=0 segment (z -> 13 -> typ=0 -> 12 -> next z)
+    r.uwrite(0x0020, 12, "z_empty")
+    r.uwrite(0x0000, 13, "typ0")
+    # Real 0x9000 segment
+    r.uwrite(0x0028, 12, "z1")
+    r.uwrite(0x9000, 13, "typ9000")
+    for i, w in enumerate([0x0000, 0x0033, 0x0020, 0x0010, 0x0010, 0x4000, 0x0030]):
+        r.uwrite(w, 12, f"w{i+2}")
+    r.uread(12, "ret_2a", 0x0020)
+    r.uwrite(0xFFF0, 18, "w9")
+    r.uwrite(0x3000, 12, "w10")
+    # List 1 sprite (border + main)
+    r.uwrite(0x0030, 12, "l1_s0")
+    r.uwrite(0x0010, 12, "l1_s1")
+    r.uwrite(0x0000, 12, "l1_s2")
+    assert r.poll_read("l1_flag") == 0x0001
+    r.uread(16, "l1_b_yx", 0x594C)
+    r.uread(16, "l1_b_attr", 0x00EE)
+    assert r.poll_read("l1_flag2") == 0x0001
+    r.uread(16, "l1_m_yx", 0x514C)
+    r.uread(16, "l1_m_attr", 0x3030)
+    assert r.poll_read("l1_done") == 0x0000
+    # List 1 end -> List 2 end (02:de7d: STZ; STZ back-to-back = 12 cyc!) -> seg end -> 8000
+    r.uwrite(0x0000, 12, "end_l1")
+    r.uwrite(0x0000, 12, "end_l2")
+    r.uwrite(0x0000, 12, "end_seg")
+    r.uwrite(0x8000, 18, "8000")
+    assert r.poll_read("ffff") == 0xFFFF
+
+    # 6. OP00 (03:f14a), OP06 (02:ae19), OP0A (03:e8af), OP0B (02:d8f7)
+    r = StrictReplay("OP00_tight")
+    r.poll_write(0x0000)
+    r.uwrite(0x1234, 16, "a")
+    r.uwrite(0x0010, 12, "b")
+    r.uread(16, "lo", 0x2340)
+    r.uread(12, "hi", 0x0001)
+    assert r.poll_read("ffff") == 0xFFFF
+
+    r = StrictReplay("OP06_tight")
+    r.poll_write(0x0006)
+    r.uread(20, "oam0")
+    for i in range(1, 16):
+        r.uread(24, f"oam{i}")
+    assert r.poll_read("ffff") == 0xFFFF
+
+    r = StrictReplay("OP0A_tight")
+    r.poll_write(0x000A)
+    r.uwrite(0x4000, 48, "a")
+    r.uwrite(0x1234, 24, "b")
+    r.uwrite(0x5678, 31, "c")
+    exp_a = ref_op0a(0x4000, 0x1234, 0x5678)
+    r.uread(31, "a0", exp_a[0])
+    for i in range(1, 4):
+        r.uread(28, f"a{i}", exp_a[i])
+    assert r.poll_read("ffff") == 0xFFFF
+
+    r = StrictReplay("OP0B_tight")
+    r.poll_write(0x000B)
+    r.uwrite(0x0010, 41, "x")
+    r.uwrite(0x0020, 16, "y")
+    r.uwrite(0x0030, 16, "attr")
+    assert r.poll_read("flag") == 0x0001
+    r.uread(16, "yx", 0x2010)
+    r.uread(16, "attr", 0x0030)
+    assert r.poll_read("ffff") == 0xFFFF
+
+    print(f"[replay] {checked[0]-failed[0]}/{checked[0]} unpolled TG3000 transfers PASSED ({failed[0]} failed)")
+    return 0 if failed[0] == 0 else 1
+
+
 def run_python_sim() -> int:
     prog = dsp4_clean.build_program()
     data = dsp4_clean.build_data()
@@ -828,7 +1086,8 @@ def run_python_sim() -> int:
     if max_sp > 4:
         return 1
     rc_cyc = test_cycle_budgets(prog, data)
-    return 0 if (rc == 0 and rc_cyc == 0) else 1
+    rc_rep = test_unpolled_tg3000_replay(prog, data)
+    return 0 if (rc == 0 and rc_cyc == 0 and rc_rep == 0) else 1
 
 
 # ---------------------------------------------------------------------------

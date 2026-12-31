@@ -793,20 +793,23 @@ def build_program() -> list[int]:
 
     # =======================================================================
     # OP09: viewport/object sprite projector (7-word hdr + 0x9000 segments)
+    #   Uses NEC uPD77C25 early RQM arming (SRC_DR) on every unpolled write so
+    #   z->typ (13.4 cyc), w10->s0, and List1->List2 (12.0 cyc) never drop words.
     #   Each 0x9000 segment has 2 0x0000-terminated lists:
     #     List 1: 16x16 (R_OAM_SZ=2, border if y >= y_bot - 15)
     #     List 2:  8x8  (R_OAM_SZ=0, border if y >= y_bot - 7)
-    #   dy = mul_m(w4 + w9, w7); y_bot = min(h6, h1 + z)
+    #   dy = mul_m(w4 + w9, w7); y_bot = min(y_bot, h1 + z) monotonic
     # =======================================================================
     a.label("cmd_09")
-    read_seq(R_H0, 7)
+    read_seq(R_H0, 7, end_rqm=True)       # leaves RQM=1 armed for first z
     mov(R_9_YBOT, R_H6)                  # monotonic hill-crest occlusion horizon
     a.label("c09_seg_lp")
-    wait_in_inline(DST_A, set_rqm=True)  # z (or 0x0000 terminator)
+    a.jcond(COND_RQM, 1, "c09_seg_lp")
+    a.op(src=SRC_DR, dst=DST_A)          # z (arms RQM=1 at cyc 1 for typ or 0x8000!)
     st_a(R_9_Z)
     test_a()
     a.jcond(COND_ZA, 1, "c09_end")
-    # Update monotonic horizon y_bot = min(y_bot, h1 + z) BEFORE checking typ == 0
+    # Update monotonic horizon y_bot = min(y_bot, h1 + z) while RQM=1 is already armed
     ld_a(R_H1)
     add_mem(R_9_Z)
     st_a(T0)
@@ -815,18 +818,21 @@ def build_program() -> list[int]:
     a.jcond(COND_SB0, 1, "c09_yb_keep")
     mov(R_9_YBOT, T0)
     a.label("c09_yb_keep")
-    wait_in_inline(DST_A, set_rqm=True)  # typ (0x9000)
+    lbl = uid("c09t")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DR, dst=DST_A)          # typ (arms RQM=1 for w2 or next z)
     test_a()
     a.jcond(COND_ZA, 1, "c09_seg_lp")
-    # Read w2, w3, w4, w5, w6, w7, w8
-    wait_in_inline(DST_A, set_rqm=True)  # w2
-    wait_in_inline(DST_A, set_rqm=True)  # w3
-    wait_in_inline(DST_A, set_rqm=True); st_a(R_9_W4)
-    wait_in_inline(DST_A, set_rqm=True)  # w5
-    wait_in_inline(DST_A, set_rqm=True); st_a(R_9_W6)
-    wait_in_inline(DST_A, set_rqm=True); st_a(R_9_W7)
-    # Fast w8 -> ret_2a (5 cyc, budget 12.0)
-    a.op(src=SRC_DR, dst=DST_NON)
+    # Read w2, w3, w4, w5, w6, w7 with early-armed SRC_DR (2 cyc/w)
+    for dst_mem in (None, None, R_9_W4, None, R_9_W6, R_9_W7):
+        lbl = uid("c09w")
+        a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+        if dst_mem is None:
+            a.op(src=SRC_DR, dst=DST_NON)
+        else:
+            a.op(src=SRC_DR, dst=DST_A)
+            st_a(dst_mem)
+    # Fast w8 -> ret_2a (5 cyc, budget 12.0); RQM=1 already armed by w7!
     a.label("c09_w8")
     a.jcond(COND_RQM, 1, "c09_w8")
     a.op(src=SRC_DRNF, dst=DST_A)
@@ -835,28 +841,32 @@ def build_program() -> list[int]:
     a.op(src=SRC_TR, dst=DST_DR)         # emit ret_2a
     a.label("c09_wr2a")
     a.jcond(COND_RQM, 1, "c09_wr2a")
-    # dx = (s16(ret_2a) * s16(w7)) >> 15
+    # Arm RQM=1 for w9 FIRST, then compute dx while RQM=1 is armed
+    a.op(src=SRC_DR, dst=DST_NON)
     a.op(src=SRC_TR, dst=DST_K)
     ld_a(R_9_W7); a.op(src=SRC_A, dst=DST_L)
     a.ld(DST_A, 0); a.op(alu=ALU_OR, acc=ACC_A, p=P_M); st_a(R_9_DX)
-    # Read w9, w10
-    wait_in_inline(DST_A, set_rqm=True); st_a(R_9_W9)
-    wait_in_inline(DST_A, set_rqm=True); st_a(R_9_W10)
-    # dy = ((s16(w4) + s16(w9)) * s16(w7)) >> 15
+    lbl = uid("c09w9")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DR, dst=DST_A); st_a(R_9_W9)     # arms RQM=1 for w10
+    lbl = uid("c09w10")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DR, dst=DST_A); st_a(R_9_W10)    # arms RQM=1 for first s0!
+    # Compute dy and init R_9_LIST while RQM=1 is armed
     ld_a(R_9_W4)
     add_mem(R_9_W9)
     a.op(src=SRC_A, dst=DST_K)
     ld_a(R_9_W7); a.op(src=SRC_A, dst=DST_L)
     a.ld(DST_A, 0); a.op(alu=ALU_OR, acc=ACC_A, p=P_M); st_a(R_9_DY)
-    # y_bot already updated monotonically on segment z entry
     st_imm(R_9_LIST, 0)                  # start List 1 (16x16)
 
     a.label("c09_sp_lp")
-    wait_in_inline(DST_A, set_rqm=True)
+    a.jcond(COND_RQM, 1, "c09_sp_lp")
+    a.op(src=SRC_DR, dst=DST_A)          # s0 (arms RQM=1 at cyc 1 for s1, List2 s0, or next z!)
     st_a(R_9_S0)
     test_a()
     a.jcond(COND_ZA, 0, "c09_sp_body")
-    # End of current list: if List 1 -> switch to List 2; if List 2 -> next segment
+    # End of current list: RQM=1 is ALREADY armed for List 2 s0 or next segment z!
     ld_a(R_9_LIST)
     test_a()
     a.jcond(COND_ZA, 0, "c09_seg_lp")
@@ -864,8 +874,12 @@ def build_program() -> list[int]:
     a.jp("c09_sp_lp")
 
     a.label("c09_sp_body")
-    wait_in_inline(DST_A, set_rqm=True); st_a(T1)  # s1
-    wait_in_inline(DST_A, set_rqm=True); st_a(T2)  # s2
+    lbl = uid("c09s1")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DR, dst=DST_A); st_a(T1)         # s1 (arms RQM=1 for s2)
+    lbl = uid("c09s2")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DRNF, dst=DST_A); st_a(T2)       # s2 (next is output)
     # x = h0 + s2 + dx
     ld_a(R_H0)
     add_mem(T2)
@@ -916,55 +930,72 @@ def build_program() -> list[int]:
     a.call("sub_oam_emit")
     a.label("c09_clip")
     send_imm(0x0000)
+    a.op(src=SRC_DR, dst=DST_NON)        # arm RQM=1 for next s0
     a.jp("c09_sp_lp")
 
     a.label("c09_end")
-    wait_in_inline(DST_A, set_rqm=True)  # 0x8000 (no response word emitted)
+    # RQM=1 already armed by z (SRC_DR)
+    lbl = uid("c09end")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DRNF, dst=DST_A)        # consume 0x8000 (no response word emitted)
     a.jp("done_ffff")
 
     # =======================================================================
     # OP01 / OP0D / OP0F / OP07 / OP10: unified road projection engine
+    #   Direct entries arm RQM=1 immediately for d[0] (OP0D budget 22.6 cyc,
+    #   OP0F/OP10 e6->d[0] budget 24.1 cyc). sub_init_e6 runs in deferred init.
     # =======================================================================
     a.label("cmd_01")
     st_imm(R_MODE, 0x04)                # has_d21
-    a.jp("road_entry")
+    a.jp("rd_in22")
 
     a.label("cmd_0D")
     st_imm(R_MODE, 0x00)
-    a.jp("road_entry")
+    a.jp("rd_in21")
 
     a.label("cmd_0F")
-    wait_in_inline(DST_A, set_rqm=True); st_a(R_E6)
+    a.op(src=SRC_DR, dst=DST_NON)       # arm RQM=1 for e6
+    lbl = uid("c0fe")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DR, dst=DST_A)         # read e6 AND immediately re-arm RQM=1 for d[0]!
+    st_a(R_E6)
     st_imm(R_MODE, 0x06)                # has_shade | has_d21
-    a.call("sub_init_e6")
-    a.jp("road_entry")
+    st_imm(R_FIRST_SEG, 1)
+    a.jp("rd_in22_armed")
 
     a.label("cmd_07")
     st_imm(R_MODE, 0x01)                # is_op07
-    a.jp("road_entry")
+    a.jp("rd_in17")
 
     a.label("cmd_10")
-    wait_in_inline(DST_A, set_rqm=True); st_a(R_E6)
+    a.op(src=SRC_DR, dst=DST_NON)       # arm RQM=1 for e6
+    lbl = uid("c10e")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DR, dst=DST_A)         # read e6 AND immediately re-arm RQM=1 for d[0]!
+    st_a(R_E6)
     st_imm(R_MODE, 0x03)                # is_op07 | has_shade
-    a.call("sub_init_e6")
-    a.jp("road_entry")
-
-    a.label("road_entry")
     st_imm(R_FIRST_SEG, 1)
-    ld_a(R_MODE)
-    and_imm_a(0x01)
-    a.jcond(COND_ZA, 0, "rd_in17")
-    ld_a(R_MODE)
-    and_imm_a(0x04)
-    a.jcond(COND_ZA, 0, "rd_in22")
-    read_seq(R_D, 21)
+    a.jp("rd_in17_armed")
+
+    a.label("rd_in21")
+    a.op(src=SRC_DR, dst=DST_NON)       # arm RQM=1 for d[0] at cyc ~14 (budget 22.6!)
+    st_imm(R_FIRST_SEG, 1)
+    read_seq(R_D, 21, set_rqm=False)
     st_imm(R_D + 21, 0)
     a.jp("rd_init_01_hdr")
+
     a.label("rd_in22")
-    read_seq(R_D, 22)
+    a.op(src=SRC_DR, dst=DST_NON)       # arm RQM=1 for d[0]
+    st_imm(R_FIRST_SEG, 1)
+    a.label("rd_in22_armed")
+    read_seq(R_D, 22, set_rqm=False)
     a.jp("rd_init_01_hdr")
+
     a.label("rd_in17")
-    read_seq(R_D, 17)
+    a.op(src=SRC_DR, dst=DST_NON)       # arm RQM=1 for d[0]
+    st_imm(R_FIRST_SEG, 1)
+    a.label("rd_in17_armed")
+    read_seq(R_D, 17, set_rqm=False)
     a.jp("rd_seg_07")
 
     # OP01/0D/0F: emit out0..out3 FIRST (budget 37.5 cyc d[last]->out0)
@@ -1170,53 +1201,77 @@ def build_program() -> list[int]:
     a.op(src=SRC_TR, dst=DST_DR)        # emit val2 (<= 15 cyc from val1!)
     a.label("rd_em_w2")
     a.jcond(COND_RQM, 1, "rd_em_w2")
-    # Gap 3: advance DDA1 (7) + DDA2 (7) + X-=4 (5) + cnt-- (5) + branch (1) = 25 cyc
+    # Gap 3: dec cnt first so on the final triplet we arm RQM=1 for rd_next_seg at cyc 6!
+    dp(R_CNT)
+    a.op(src=SRC_RAM, dst=DST_A)
+    a.op(alu=ALU_DEC, acc=ACC_A)
+    a.op(src=SRC_A, dst=DST_RAM)
+    a.jcond(COND_ZA, 1, "rd_last_done")
     dda_advance(R_V1_SLO)
     dda_advance(R_V2_SLO)
     ld_a(R_X_ADDR)
     sub_imm_a(4)
     st_a(R_X_ADDR)
-    dp(R_CNT)
-    a.op(src=SRC_RAM, dst=DST_A)
-    a.op(alu=ALU_DEC, acc=ACC_A)
-    a.op(src=SRC_A, dst=DST_RAM)
-    a.jcond(COND_ZA, 0, "rd_emit_lp")
-    # Update segment state
+    a.jp("rd_emit_lp")
+    # Update segment state while RQM=1 is already armed for 0x8000 / 0x8001 / scale
+    a.label("rd_last_done")
+    a.op(src=SRC_DR, dst=DST_NON)       # arm RQM=1 at cyc 6 (budget 24)!
+    ld_a(R_X_ADDR)
+    sub_imm_a(4)
+    st_a(R_X_ADDR)
     mov(R_VAL1, T4)
     mov(R_VAL2, T5)
     mov(R_PREV_P, R_CUR_P)
     mov(R_PREV_Y, R_OUT3)
+    a.jp("rd_ns_w")
 
-    # Next segment command / continuation
+    # Next segment command / continuation (SRC_DRNF so 0x8000 never echoes; re-arm at cyc 6 << 12)
     a.label("rd_next_seg")
-    wait_in_inline(DST_A, set_rqm=True)
+    a.op(src=SRC_DR, dst=DST_NON)       # arm RQM=1 for next cmd/scale
+    a.label("rd_ns_w")
+    a.jcond(COND_RQM, 1, "rd_ns_w")
+    a.op(src=SRC_DRNF, dst=DST_A)       # read word without echoing 0x8000
     st_a(T0)
     sub_imm_a(0x8000)
     a.jcond(COND_ZA, 1, "done_ffff")
+    a.op(src=SRC_DR, dst=DST_NON)       # arm RQM=1 at cyc 6 (budget 12) for off/d_h/d12
     ld_a(T0)
     sub_imm_a(0x8001)
     a.jcond(COND_ZA, 0, "rd_cont")
-    # 0x8001 split-road branch (OP0F): read (off, a, b), w_acc += a + b, read next scale
-    wait_in_inline(DST_A, set_rqm=True)  # split offset
-    wait_in_inline(DST_A, set_rqm=True); st_a(T1)
-    wait_in_inline(DST_A, set_rqm=True); st_a(T2)
+    # 0x8001 split-road branch (OP0F): read (off, a, b), w_acc += a + b, loop back to rd_next_seg
+    # (so a following 0x8000 on the final slice exits cleanly instead of being read as scale!)
+    lbl = uid("rds0")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DR, dst=DST_NON)       # split offset (re-arms RQM=1 for a)
+    lbl = uid("rds1")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DR, dst=DST_A); st_a(T1)  # a (re-arms RQM=1 for b)
+    lbl = uid("rds2")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DRNF, dst=DST_A); st_a(T2)  # b (next iteration re-arms via rd_next_seg)
     ld_a(R_W_ACC); add_mem(T1); add_mem(T2); st_a(R_W_ACC)
-    wait_in_inline(DST_A, set_rqm=True); st_a(T0)
+    a.jp("rd_next_seg")
     a.label("rd_cont")
     mov(R_SCALE, T0)
     ld_a(R_MODE)
     and_imm_a(0x01)
     a.jcond(COND_ZA, 0, "rd_cont_07")
-    # OP01/0D/0F continuation: (d_h, d_w, x_off)
-    wait_in_inline(DST_A, set_rqm=True); add_mem(R_H_ACC); st_a(R_H_ACC)
-    wait_in_inline(DST_A, set_rqm=True); add_mem(R_W_ACC); st_a(R_W_ACC)
-    wait_in_inline(DST_A, set_rqm=True)  # x_off
+    # OP01/0D/0F continuation: (d_h, d_w, x_off); RQM=1 already armed for d_h!
+    lbl = uid("rdc0")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DR, dst=DST_A); add_mem(R_H_ACC); st_a(R_H_ACC)
+    lbl = uid("rdc1")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DR, dst=DST_A); add_mem(R_W_ACC); st_a(R_W_ACC)
+    lbl = uid("rdc2")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DRNF, dst=DST_NON)     # x_off (next is out0)
     a.jp("rd_seg_go")
 
     a.label("rd_cont_07")
-    # OP07/10 continuation: T0 holds scale (d11), read d12..d16
+    # OP07/10 continuation: T0 holds scale (d11), RQM=1 already armed for d12!
     mov(R_D + 11, T0)
-    read_seq(R_D + 12, 5)
+    read_seq(R_D + 12, 5, set_rqm=False)
     a.jp("rd_seg_07")
 
     # =======================================================================
@@ -1314,6 +1369,12 @@ def build_program() -> list[int]:
     a.op(alu=ALU_SHL1, acc=ACC_A)
     and_imm_a(0xFFFE)
     st_a(R_VAL2)
+    # Init OP0F/OP10 shading table here (deferred until after out3 is consumed!)
+    ld_a(R_MODE)
+    and_imm_a(0x02)
+    a.jcond(COND_ZA, 1, "srci_ret")
+    a.call("sub_init_e6")
+    a.label("srci_ret")
     a.ret()
 
     a.label("sub_clear_oam")
@@ -1446,8 +1507,10 @@ def build_program() -> list[int]:
     ld_a(R8_PY1); sub_mem(R8_LP + 2)
     a.jcond(COND_SA0, 0, "s8b_n1_ok"); a.ld(DST_A, 0)
     a.label("s8b_n1_ok"); st_a(R8_N)
-    send_inline(SRC_A)
-    ld_a(R8_N); test_a(); a.jcond(COND_ZA, 1, "s8b_ret")
+    test_a(); a.jcond(COND_ZA, 0, "s8b_b1_go")
+    send_imm(0x0000)                    # N == 0: emit immediately and return
+    a.ret()
+    a.label("s8b_b1_go")
     mov(R8_CADDR, R8_ADDR1)
     mov(R8_LO_L, R8_INIT + 4); mov(R8_HI_L, R8_INIT + 0)
     mov(R8_LO_R, R8_INIT + 5); mov(R8_HI_R, R8_INIT + 1)
@@ -1462,8 +1525,10 @@ def build_program() -> list[int]:
     ld_a(R8_PY2); sub_mem(R8_LP + 4)
     a.jcond(COND_SA0, 0, "s8b_n2_ok"); a.ld(DST_A, 0)
     a.label("s8b_n2_ok"); st_a(R8_N)
-    send_inline(SRC_A)
-    ld_a(R8_N); test_a(); a.jcond(COND_ZA, 1, "s8b_ret")
+    test_a(); a.jcond(COND_ZA, 0, "s8b_b2_go")
+    send_imm(0x0000)                    # N == 0: emit immediately and return
+    a.ret()
+    a.label("s8b_b2_go")
     mov(R8_CADDR, R8_ADDR2)
     mov(R8_LO_L, R8_INIT + 6); mov(R8_HI_L, R8_INIT + 2)
     mov(R8_LO_R, R8_INIT + 7); mov(R8_HI_R, R8_INIT + 3)
@@ -1496,20 +1561,24 @@ def build_program() -> list[int]:
     st_a(T5)
 
     # First (R8_N - 1) pre-stepped iterations without checking R8_IDX==1 inside loop
-    # Gap 1 (addr -> packed_lr): <= 18 cyc (budget 20.5)
-    # Gap 2 (packed_lr -> next addr): <= 32 cyc (budget 36.8)
     ld_a(R8_N)
     a.op(alu=ALU_DEC, acc=ACC_A)
     st_a(R8_IDX)
     test_a()
-    a.jcond(COND_ZA, 1, "s8b_last")
-
+    a.jcond(COND_ZA, 0, "s8b_chk_u8")
+    ld_a(R8_N)
+    send_inline(SRC_A)
+    a.jp("s8b_last")
+    a.label("s8b_chk_u8")
     # Use fast [0, 0xFF] loop when LO_L==0, LO_R==0, HI_L==0xFF, HI_R==0xFF
-    ld_a(R8_LO_L); test_a(); a.jcond(COND_ZA, 0, "s8b_lp")
-    ld_a(R8_LO_R); test_a(); a.jcond(COND_ZA, 0, "s8b_lp")
-    ld_a(R8_HI_L); sub_imm_a(0x00FF); a.jcond(COND_ZA, 0, "s8b_lp")
-    ld_a(R8_HI_R); sub_imm_a(0x00FF); a.jcond(COND_ZA, 0, "s8b_lp")
+    ld_a(R8_LO_L); test_a(); a.jcond(COND_ZA, 0, "s8b_go_gen")
+    ld_a(R8_LO_R); test_a(); a.jcond(COND_ZA, 0, "s8b_go_gen")
+    ld_a(R8_HI_L); sub_imm_a(0x00FF); a.jcond(COND_ZA, 0, "s8b_go_gen")
+    ld_a(R8_HI_R); sub_imm_a(0x00FF); a.jcond(COND_ZA, 0, "s8b_go_gen")
     st_imm(T7, 0xFF00)
+    # Emit R8_N RIGHT before s8b_lp_u8 so b1_0_a/b2_0_a is ready in ~24 cyc << 33.3!
+    ld_a(R8_N)
+    send_inline(SRC_A)
     # Fast [0, 0xFF] loop:
     #   Gap 1 (addr -> packed_lr): <= 13 cyc (FastROM budget 17.7)
     #   Gap 2 (packed_lr -> addr): <= 29 cyc (FastROM budget 31.8)
@@ -1558,6 +1627,9 @@ def build_program() -> list[int]:
     a.jp("s8b_last")
 
     # General arbitrary [lo, hi] fallback loop
+    a.label("s8b_go_gen")
+    ld_a(R8_N)
+    send_inline(SRC_A)
     a.label("s8b_lp")
     dda_advance(R8_LSL)
     dda_advance(R8_RSL)
