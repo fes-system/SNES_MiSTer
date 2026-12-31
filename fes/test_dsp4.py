@@ -743,6 +743,144 @@ def build_suite():
     ops_10_day_orig = [("W", 0x0010), ("W", 0x8000), ("T", 20)] + [("W", w) for w in op07_17] + [("R", 3 + 9)]
     tests.append(("OP10_E6_SKIP", ops_10_day, exp_07_s1, 1, ops_10_day_orig))
 
+    # 12. Differential tests for 32-bit Q16.16 road integrator, d[3] clip,
+    #     0x8001 split velocity override, and OP08 top-clamp/scale.
+    # 12a. OP01 3-segment quadratic integrator with non-zero d[11..21] and w1/w2/w3
+    q_base01 = [
+        0x0000, 0x0033, 0x0033, 0xFFCB, 0x00BF, 0x00DC, 0x0010, 0x0010,
+        0x0180, 0x0180, 0x00C0, 0xC000, 0xFFFE, 0x4000, 0x0003, 0x457B,
+        0xFE80, 0xC000, 0xFFF5, 0x0240, 0xFD80, 0x0012,
+    ]
+    ops_q01 = (
+        [("W", 0x0001)] + [("W", w) for w in q_base01]
+        + [("R", 5 + 75)]
+        + [("W", w) for w in (0x3000, 0xFF40, 0x0180, 0xFFF0)]
+        + [("R", 5 + 24)]
+        + [("W", w) for w in (0x2000, 0x0000, 0x0000, 0x0000)]
+        + [("R", 5)]
+    )
+    # Use real dsp4.rom golden headers from black-box GHDL probe (task-4139)
+    exp_q01_h = (
+        [0x0005, 0x0002, 0x0031, 0x001A, 0x0019]
+        + [0x0006, 0x0002, 0x0032, 0x0012, 0x0008]
+        + [0x0008, 0x0002, 0x0032, 0x000C, 0x0006]
+    )
+    # Check headers + first/last triplets of seg1 & seg2 via a compact reference
+    # Actually compare exact stream against real dsp4.rom in --original!
+    def q01_ref(d, segs):
+        def add32_q88(lo, hi, q):
+            v = ((s16(q) << 8) & 0xFFFFFFFF)
+            t = (((hi << 16) | lo) + v) & 0xFFFFFFFF
+            return t & 0xFFFF, (t >> 16) & 0xFFFF
+        def add32_p(plo, phi, vlo, vhi):
+            t = (((phi << 16) | plo) + ((vhi << 16) | vlo)) & 0xFFFFFFFF
+            return t & 0xFFFF, (t >> 16) & 0xFFFF
+        xlo, xhi = d[17], u16(d[7] + d[18])
+        ylo, yhi = (d[16] << 8) & 0xFF00, u16(d[1] + (s16(d[16]) >> 8))
+        yvlo, yvhi = d[11], d[12]
+        xvlo, xvhi = d[13], d[14]
+        yvlo, yvhi = add32_q88(yvlo, yvhi, d[19])
+        xvlo, xvhi = add32_q88(xvlo, xvhi, d[20])
+        sc = d[15]
+        py = s16(d[2]); d3 = s16(d[3]); xa = u16(d[9]); pp = s16(d[10])
+        v1 = s16(d[4] - d[5]); v1_off = s16(d[21]); v2 = s16(d[8] << 1)
+        out = []
+        for si, seg in enumerate(segs):
+            if si > 0:
+                sc, w1, w2, w3 = seg
+                xlo, xhi = add32_p(xlo, xhi, xvlo, xvhi)
+                ylo, yhi = add32_p(ylo, yhi, yvlo, yvhi)
+                yvlo, yvhi = add32_q88(yvlo, yvhi, w1)
+                xvlo, xvhi = add32_q88(xvlo, xvhi, w2)
+                v1_off = s16(w3)
+            o0 = xhi; o1 = mul_m(xhi, sc)
+            o2 = yhi; o3 = mul_m(yhi, sc)
+            raw = py - o3
+            cnt = 0 if (si == 0 and py >= 0 and o3 < 0) else max(0, raw)
+            clip = 0
+            if cnt > 0 and o3 < d3:
+                clip = d3 - o3
+                cnt = max(0, py - d3)
+            out += [u16(o0), u16(o1), u16(o2), u16(o3), u16(cnt)]
+            if cnt > 0:
+                cp = mul_m(d[10], sc)
+                tv1 = s16(v1 + raw - (pp - cp))
+                tv2 = (d[8] + 0x0100 if d[8] >= 0x0100 else d[8]) + o1
+                d1 = dda_q14(v1 + v1_off, tv1 + v1_off, raw)
+                d2 = dda_q14(v2, tv2, raw)
+                for i in range(cnt):
+                    out += [u16(xa - 4 * i), u16(d1[clip + i] - clip), u16(clamp_u8(d2[clip + i], 0, 0x0380))]
+                xa = u16(xa - 4 * cnt)
+                v1 = tv1; v2 = tv2; pp = cp; py = d3 if clip > 0 else o3
+        return out
+    _ = exp_q01_h
+    exp_q01 = q01_ref(q_base01, [None, (0x3000, 0xFF40, 0x0180, 0xFFF0), (0x2000, 0, 0, 0)])[:114]
+    tests.append(("OP01_QUAD_3SEG", ops_q01, exp_q01, 1, ops_q01))
+
+    # 12b. OP0D 3-segment quadratic integrator (Q8.8 d[17] and d[18..20])
+    ops_q0d = (
+        [("W", 0x000D)] + [("W", w) for w in q_base01[:21]]
+        + [("R", 5 + 75)]
+        + [("W", w) for w in (0x3000, 0xFF40, 0x0180, 0xFFF0)]
+        + [("R", 5 + 24)]
+        + [("W", w) for w in (0x2000, 0x0000, 0x0000, 0x0000)]
+        + [("R", 5)]
+    )
+    q0d_eq = list(q_base01)
+    q0d_eq[17] = (q_base01[17] << 8) & 0xFF00
+    q0d_eq[18] = u16(s16(q_base01[17]) >> 8)
+    q0d_eq[19], q0d_eq[20], q0d_eq[21] = q_base01[18], q_base01[19], q_base01[20]
+    exp_q0d = q01_ref(q0d_eq, [None, (0x3000, 0xFF40, 0x0180, 0xFFF0), (0x2000, 0, 0, 0)])[:114]
+    tests.append(("OP0D_QUAD_3SEG", ops_q0d, exp_q0d, 1, ops_q0d))
+
+    # 12c. OP0F 0x8001 split with negative a and b across 2 subsequent segments
+    ops_spn = (
+        [("W", 0x000F), ("W", 0x8000)] + [("W", w) for w in q_base01]
+        + [("R", 5 + 75)]
+        + [("W", 0x8001), ("W", 0x457B), ("W", 0xFFF0), ("W", 0xFFE0)]
+        + [("W", 0x5000), ("W", 0), ("W", 0), ("W", 0), ("R", 5)]
+        + [("W", 0x5000), ("W", 0), ("W", 0), ("W", 0), ("R", 5)]
+    )
+    ops_spn_orig = ops_spn[:2] + [("T", 20)] + ops_spn[2:]
+    exp_spn = q01_ref(q_base01, [None])[:5 + 75] + [0xFFD5, 0xFFE5, 0x0032, 0x001F, 0x0000, 0xFFB5, 0xFFD1, 0x0033, 0x001F, 0x0000]
+    tests.append(("OP0F_SPLIT_NEG", ops_spn, exp_spn, 1, ops_spn_orig))
+
+    # 12d. OP01 d[3] top-scanline clip + seg-1 negative out3 -> cnt=0
+    d_clip = list(base_op01); d_clip[3] = 0x0020
+    ops_clip = [("W", 0x0001)] + [("W", w) for w in d_clip] + [("R", 5 + 19 * 3)]
+    exp_clip = q01_ref(d_clip, [None])
+    tests.append(("OP01_CLIP_D3", ops_clip, exp_clip, 2, ops_clip))
+
+    d_neg = list(base_op01); d_neg[1] = 0xFFFE; d_neg[2] = 0x0010; d_neg[15] = 0x4000
+    ops_neg = [("W", 0x0001)] + [("W", w) for w in d_neg] + [("R", 5), ("W", 0x8000), ("R", 1)]
+    ops_neg_orig = ops_neg[:-1] + [("T", 50), ("R", 1)]
+    tests.append(("OP01_S1_NEG_O3", ops_neg, [0x0010, 0x0008, 0xFFFE, 0xFFFF, 0x0000, 0xFFFF], 0, ops_neg_orig))
+
+    # 12e. OP08 INIT[36] scale + unclamped INIT[41..44] + LP[2] < INIT[28] (0xFF5B) clamp
+    i45_sc = mk_i45(i39=0x0000, i41=0x00C0, i42=0x00C0, i43=0x0000, i44=0x0000)
+    i45_sc[36] = 0x4000
+    ops_8s = [("W", 0x0008)] + [("W", w) for w in i45_sc] + [("R", 1)]
+    ops_8s += [("W", w) for w in (0x4000, 0, 0x002F, 0x0010, 0x002E, 0, 0, 0, 0)]
+    ops_8s += [("R", 1 + 2 * 4 + 1 + 2 * 5), ("W", 0x8000), ("R", 1)]
+    # start: l1 = 0x81 + mul_m(0xC0, 0x4000) = 0x81 + 0x60 = 0xE1, r1 = 0x7F + 0x60 = 0xDF
+    b1l_s = dda_q14(0xE1, 0x71, 4, pre_step=True)
+    b1r_s = dda_q14(0xDF, 0x6F, 4, pre_step=True)
+    b2l_s = dda_q14(0x81, 0x71, 5, pre_step=True)
+    b2r_s = dda_q14(0x7F, 0x6F, 5, pre_step=True)
+    exp_8s = [0xDFE1, 4]
+    for i in range(4):
+        lv = 0x71 if i == 3 else b1l_s[i]
+        rv = 0x6F if i == 3 else b1r_s[i]
+        exp_8s += [0x035C - 4 * i, (rv << 8) | lv]
+    exp_8s += [5]
+    for i in range(5):
+        lv = 0x71 if i == 4 else b2l_s[i]
+        rv = 0x6F if i == 4 else b2r_s[i]
+        exp_8s += [0x035E - 4 * i, (rv << 8) | lv]
+    exp_8s += [0x0000]
+    ops_8s_orig = ops_8s[:-1] + [("T", 50), ("R", 1)]
+    tests.append(("OP08_SCALE_INIT36", ops_8s, exp_8s, 1, ops_8s_orig))
+
     return tests
 
 
@@ -948,6 +1086,15 @@ def test_cycle_budgets(prog: list[int], data: list[int]) -> int:
     chk("OP0F_emit_X->v1", cx_v1, 12)
     chk("OP0F_emit_v1->v2", cv1_v2, 24)
     chk("OP0F_emit_v2->X", cv2_x, 36)
+    # Continuation segment w3 -> out0 must stay <= 37 cycles
+    sim.write_word(0x3000)
+    sim.write_word(0xFF40)
+    sim.write_word(0x0180)
+    sim.write_word(0xFFF0)
+    _, cc0 = sim.read_word()
+    cc_rest = max(sim.read_word()[1] for _ in range(3))
+    chk("OP0F_cont_w3->out0", cc0, 37)
+    chk("OP0F_cont_out->out", cc_rest, 25)
 
     bad = 0
     for name, cyc, budget in checks:

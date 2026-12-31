@@ -262,8 +262,6 @@ R_9_YBOT = 0x4F
 # Road projection engine state (0x50..0x7F)
 R_D = 0x50          # 0x50..0x65: 22 input words (OP07 uses 0x50..0x60)
 R_PREV_Y = 0x66
-R_W_ACC = 0x67
-R_H_ACC = 0x68
 R_SCALE = 0x69
 R_X_ADDR = 0x6A
 R_VAL1 = 0x6B
@@ -323,6 +321,22 @@ R8_INIT_HI = 0xC0   # 0xC0..0xCC: INIT[32..44] (single page)
 R8_LO_R = 0xCD
 R8_HI_R = 0xCE
 R8_BASE_FLAG = 0xCF # 0 = batch 1, 1 = batch 2
+
+# 32-bit Q16.16 road integrator + clipping state (0xD0..0xDF, single page)
+R_YPOS_LO = 0xD0    # consecutive quad: pos_lo, pos_hi, vel_lo, vel_hi
+R_YPOS_HI = 0xD1
+R_YVEL_LO = 0xD2
+R_YVEL_HI = 0xD3
+R_XPOS_LO = 0xD4    # consecutive quad: pos_lo, pos_hi, vel_lo, vel_hi
+R_XPOS_HI = 0xD5
+R_XVEL_LO = 0xD6
+R_XVEL_HI = 0xD7
+R_D3 = 0xD8         # top-scanline clip threshold d[3]
+R_RAW_CNT = 0xD9    # unclipped prev_y - out3
+R_CLIP_ROWS = 0xDA  # max(0, d[3] - out3)
+R_SEG1_NEG = 0xDB   # 1 during segment 1 of OP01/OP0D/OP0F
+R_W_ACC = R_XPOS_HI
+R_H_ACC = R_YPOS_HI
 
 # OP09 / OP0B / OP0A / OP11 state (0xE0..0xEF, single page)
 R_OAM_X = 0xE0
@@ -703,50 +717,59 @@ def build_program() -> list[int]:
     a.jp("done_ffff")
 
     # =======================================================================
-    # OP0A: 4-lane signed-nibble linear interpolation * 48 (unrolled fast path)
+    # OP0A: 4-lane signed-nibble linear interpolation * 48
     #   Uses multiplier identity: (s16(x & 0xF000) * 0x0180) >> 15 == s4(x>>12) * 48
-    #   c -> out0: ~16 cyc (budget 33), out -> out: <= 15 cyc (budget 22.6)
+    #   R_0A_C (0xEA) holds 0xF000, consecutive with R_0A_SH (0xEB) for 0-cyc DPL step.
+    #   c -> out0: ~24 cyc (budget 33), out -> out: <= 16 cyc (budget 18)
     # =======================================================================
     a.label("cmd_0A")
-    st_imm(T0, 0xF000)
+    st_imm(R_0A_C, 0xF000)
     wait_in_inline(DST_A, set_rqm=True); st_a(R_0A_A)
     wait_in_inline(DST_TR, set_rqm=True)   # TR = b
     wait_in_inline(DST_TRB, set_rqm=True)  # TRB = c
-    dp(T0)                                 # DP = 0xF000
-    for lane in range(4):
-        if lane == 0:
-            a.ld(DST_L, 0x0180)
-            a.op(src=SRC_TR, dst=DST_A)
-            a.op(alu=ALU_AND, acc=ACC_A, p=P_RAM)
-            a.op(src=SRC_A, dst=DST_K)     # K = b & 0xF000
-        a.op(src=SRC_TRB, dst=DST_A)
-        a.ld(DST_B, 0)
-        a.op(alu=ALU_OR, acc=ACC_B, p=P_M) # B = p
-        if lane > 0:
-            a.op(alu=ALU_SHL4, acc=ACC_A)
-            a.op(src=SRC_A, dst=DST_TRB, alu=ALU_AND, acc=ACC_A, p=P_RAM)
-        else:
-            a.op(alu=ALU_AND, acc=ACC_A, p=P_RAM)
-        a.op(src=SRC_A, dst=DST_K)         # K = (c << 4*lane) & 0xF000
-        a.ld(DST_A, 0)
-        a.op(alu=ALU_OR, acc=ACC_A, p=P_M) # A = q
-        a.op(alu=ALU_SUB, acc=ACC_A, p=P_IDB, src=SRC_B)  # A = q - p
-        a.op(src=SRC_A, dst=DST_K)         # K = q - p
-        dp(R_0A_A)
-        a.op(src=SRC_RAM, dst=DST_L)       # L = a
-        dp(T0)                             # DP = 0xF000 (ready for next lane)
-        a.op(alu=ALU_ADD, acc=ACC_B, p=P_M)  # B = p + M
-        a.op(src=SRC_B, dst=DST_DR)        # emit out
-        if lane < 3:
-            # Hoist next lane's K=b_nibble computation while host reads out
-            a.ld(DST_L, 0x0180)
-            a.op(src=SRC_TR, dst=DST_A)
-            a.op(alu=ALU_SHL4, acc=ACC_A)
-            a.op(src=SRC_A, dst=DST_TR, alu=ALU_AND, acc=ACC_A, p=P_RAM)
-            a.op(src=SRC_A, dst=DST_K)
-        lbl = uid("c0aw")
-        a.label(lbl)
-        a.jcond(COND_RQM, 1, lbl)
+    dp(R_0A_C)                             # DP = 0xF000
+    a.ld(DST_L, 0x0180)
+    a.op(src=SRC_TR, dst=DST_A)
+    a.op(alu=ALU_AND, acc=ACC_A, p=P_RAM)
+    a.op(src=SRC_A, dst=DST_K)             # K = b & 0xF000
+    a.op(src=SRC_TRB, dst=DST_A)
+    a.ld(DST_B, 0)
+    a.op(alu=ALU_OR, acc=ACC_B, p=P_M)     # B = p0
+    a.op(alu=ALU_AND, acc=ACC_A, p=P_RAM)
+    a.op(src=SRC_A, dst=DST_K)             # K = c & 0xF000
+    st_imm(R_0A_SH, 4)
+    dp(R_0A_C)
+    a.jp("c0a_common")
+
+    a.label("c0a_lp")
+    a.op(src=SRC_TRB, dst=DST_A)
+    a.ld(DST_B, 0)
+    a.op(alu=ALU_OR, acc=ACC_B, p=P_M)     # B = p
+    a.op(alu=ALU_SHL4, acc=ACC_A)
+    a.op(src=SRC_A, dst=DST_TRB, alu=ALU_AND, acc=ACC_A, p=P_RAM)
+    a.op(src=SRC_A, dst=DST_K)             # K = next c nibble
+    a.label("c0a_common")
+    a.ld(DST_A, 0)
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_M)     # A = q
+    a.op(alu=ALU_SUB, acc=ACC_A, p=P_IDB, src=SRC_B)
+    a.op(src=SRC_A, dst=DST_K)             # K = q - p
+    dp(R_0A_A)
+    a.op(src=SRC_RAM, dst=DST_L)           # L = a
+    dp(R_0A_C)
+    a.op(alu=ALU_ADD, acc=ACC_B, p=P_M)    # B = p + M
+    a.op(src=SRC_B, dst=DST_DR)            # emit out
+    # Hoist next lane's K=b_nibble and decrement R_0A_SH (0xEB) via DPL_INC/DEC
+    a.ld(DST_L, 0x0180)
+    a.op(src=SRC_TR, dst=DST_A)
+    a.op(alu=ALU_SHL4, acc=ACC_A)
+    a.op(src=SRC_A, dst=DST_TR, alu=ALU_AND, acc=ACC_A, p=P_RAM)
+    a.op(src=SRC_A, dst=DST_K, dpl=DPL_INC)  # DP = R_0A_SH (0xEB)
+    a.op(src=SRC_RAM, dst=DST_A)
+    a.op(alu=ALU_DEC, acc=ACC_A)
+    a.op(src=SRC_A, dst=DST_RAM, dpl=DPL_DEC)  # DP = R_0A_C (0xEA)
+    a.label("c0a_w")
+    a.jcond(COND_RQM, 1, "c0a_w")
+    a.jcond(COND_ZA, 0, "c0a_lp")
     a.jp("done_ffff")
 
     # =======================================================================
@@ -991,13 +1014,8 @@ def build_program() -> list[int]:
 
     a.label("cmd_0F")
     a.op(src=SRC_DR, dst=DST_NON)       # arm RQM=1 for e6
-    lbl = uid("c0fe")
-    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
-    a.op(src=SRC_DR, dst=DST_A)         # read e6 AND immediately re-arm RQM=1 for d[0]!
-    st_a(R_E6)
     st_imm(R_MODE, 0x06)                # has_shade | has_d21
-    st_imm(R_FIRST_SEG, 1)
-    a.jp("rd_in22_armed")
+    a.jp("rd_e6_in")
 
     a.label("cmd_07")
     st_imm(R_MODE, 0x01)                # is_op07
@@ -1005,78 +1023,132 @@ def build_program() -> list[int]:
 
     a.label("cmd_10")
     a.op(src=SRC_DR, dst=DST_NON)       # arm RQM=1 for e6
-    lbl = uid("c10e")
+    st_imm(R_MODE, 0x03)                # is_op07 | has_shade
+
+    a.label("rd_e6_in")
+    lbl = uid("rde6")
     a.label(lbl); a.jcond(COND_RQM, 1, lbl)
     a.op(src=SRC_DR, dst=DST_A)         # read e6 AND immediately re-arm RQM=1 for d[0]!
     st_a(R_E6)
-    st_imm(R_MODE, 0x03)                # is_op07 | has_shade
-    st_imm(R_FIRST_SEG, 1)
-    a.jp("rd_in17_armed")
+    a.jp("rd_in_common")
 
     a.label("rd_in21")
-    a.op(src=SRC_DR, dst=DST_NON)       # arm RQM=1 for d[0] at cyc ~14 (budget 22.6!)
-    st_imm(R_FIRST_SEG, 1)
-    read_seq(R_D, 21, set_rqm=False)
-    st_imm(R_D + 21, 0)
-    a.jp("rd_init_01_hdr")
-
     a.label("rd_in22")
-    a.op(src=SRC_DR, dst=DST_NON)       # arm RQM=1 for d[0]
-    st_imm(R_FIRST_SEG, 1)
-    a.label("rd_in22_armed")
-    read_seq(R_D, 22, set_rqm=False)
-    a.jp("rd_init_01_hdr")
-
     a.label("rd_in17")
-    a.op(src=SRC_DR, dst=DST_NON)       # arm RQM=1 for d[0]
+    a.op(src=SRC_DR, dst=DST_NON)       # arm RQM=1 for d[0] at cyc ~14 (budget 22.6!)
+    a.label("rd_in_common")
     st_imm(R_FIRST_SEG, 1)
-    a.label("rd_in17_armed")
-    read_seq(R_D, 17, set_rqm=False)
+    read_seq(R_D, 16, set_rqm=False, end_rqm=True)
+    # Tail count in B: OP07/10=1, OP0D=5, OP01/0F=6
+    ld_a(R_MODE); and_imm_a(0x01); a.jcond(COND_ZA, 1, "rd_t01")
+    a.label("rd_t17")
+    dp(R_D + 16)
+    lbl = uid("r17f"); a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DRNF, dst=DST_RAM)
+    st_imm(R_D + 21, 0)
     a.jp("rd_seg_07")
+    a.label("rd_t01")
+    ld_a(R_MODE); and_imm_a(0x04); a.jcond(COND_ZA, 1, "rd_t5")
+    a.ld(DST_B, 5)
+    a.jp("rd_tlp")
+    a.label("rd_t5")
+    a.ld(DST_B, 4)
+    a.label("rd_tlp")
+    dp(R_D + 16)
+    lbl = uid("rtl"); a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DR, dst=DST_RAM, dpl=DPL_INC, alu=ALU_DEC, acc=ACC_B)
+    a.jcond(COND_ZB, 0, lbl)
+    lbl = uid("rtf"); a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DRNF, dst=DST_RAM)
+    a.jp("rd_init_01_hdr")
 
     # OP01/0D/0F: emit out0..out3 FIRST (budget 37.5 cyc d[last]->out0)
     a.label("rd_init_01_hdr")
     mov(R_SCALE, R_D + 15)
-    asr8_mem(R_D + 19)
-    add_mem(R_D + 7)
+    ld_a(R_MODE)
+    and_imm_a(0x04)
+    a.jcond(COND_ZA, 1, "rd_hdr_0d")
+    # OP01/OP0F: X_pos = (d[7] + d[18], d[17])
+    mov(R_XPOS_LO, R_D + 17)
+    ld_a(R_D + 7)
     add_mem(R_D + 18)
-    st_a(R_W_ACC)
-    a.op(src=SRC_A, dst=DST_DR)         # emit out0 = w_acc
+    st_a(R_XPOS_HI)
+    a.jp("rd_hdr_emit")
+    a.label("rd_hdr_0d")
+    # OP0D: X_pos = (d[7] << 16) + (s16(d[17]) << 8)
+    ld_a(R_D + 17)
+    a.op(alu=ALU_XCHG, acc=ACC_A)
+    and_imm_a(0xFF00)
+    st_a(R_XPOS_LO)
+    asr8_mem(R_D + 17)
+    add_mem(R_D + 7)
+    st_a(R_XPOS_HI)
+    a.label("rd_hdr_emit")
+    a.op(src=SRC_A, dst=DST_DR)         # emit out0 = X_pos_hi
     a.label("rd_w0")
     a.jcond(COND_RQM, 1, "rd_w0")
-    mul_m_ab(R_W_ACC, R_SCALE, R_OUT1)
-    a.op(src=SRC_A, dst=DST_DR)         # emit out1 = mul_m(w_acc, scale)
+    mul_m_ab(R_XPOS_HI, R_SCALE, R_OUT1)
+    a.op(src=SRC_A, dst=DST_DR)         # emit out1 = mul_m(X_pos_hi, scale)
     a.label("rd_w1")
     a.jcond(COND_RQM, 1, "rd_w1")
-    asr8_mem(R_D + 13)
+    # Y_pos = (d[1] << 16) + (s16(d[16]) << 8)
+    ld_a(R_D + 16)
+    a.op(alu=ALU_XCHG, acc=ACC_A)
+    and_imm_a(0xFF00)
+    st_a(R_YPOS_LO)
+    asr8_mem(R_D + 16)
     add_mem(R_D + 1)
-    add_mem(R_D + 12)
-    st_a(R_H_ACC)
-    a.op(src=SRC_A, dst=DST_DR)         # emit out2 = h_acc
+    st_a(R_YPOS_HI)
+    a.op(src=SRC_A, dst=DST_DR)         # emit out2 = Y_pos_hi
     a.label("rd_w2")
     a.jcond(COND_RQM, 1, "rd_w2")
-    mul_m_ab(R_H_ACC, R_SCALE, R_OUT3)
-    a.op(src=SRC_A, dst=DST_DR)         # emit out3 = mul_m(h_acc, scale)
+    mul_m_ab(R_YPOS_HI, R_SCALE, R_OUT3)
+    a.op(src=SRC_A, dst=DST_DR)         # emit out3 = mul_m(Y_pos_hi, scale)
     a.label("rd_w3")
     a.jcond(COND_RQM, 1, "rd_w3")
     # Deferred common init (TG3000 polls $c000 before reading cnt!)
-    ld_a(R_FIRST_SEG)
-    test_a()
-    a.jcond(COND_ZA, 1, "rd_cnt_common")
+    st_imm(R_SEG1_NEG, 1)
     st_imm(R_FIRST_SEG, 0)
-    ld_a(R_D + 4)
-    sub_mem(R_D + 5)
-    add_mem(R_D + 21)
-    st_a(R_VAL1)
+    dp(R_D + 11); a.op(src=SRC_RAM, dst=DST_TR, dpl=DPL_INC); a.op(src=SRC_RAM, dst=DST_TRB, dpl=DPL_INC)
+    a.op(src=SRC_RAM, dst=DST_A, dpl=DPL_INC); a.op(src=SRC_RAM, dst=DST_B)
+    dp(R_YVEL_LO); a.op(src=SRC_TR, dst=DST_RAM, dpl=DPL_INC); a.op(src=SRC_TRB, dst=DST_RAM)
+    dp(R_XVEL_LO); a.op(src=SRC_A, dst=DST_RAM, dpl=DPL_INC); a.op(src=SRC_B, dst=DST_RAM)
+    ld_a(R_D + 4); sub_mem(R_D + 5); st_a(R_VAL1)
+    st_imm(T0, R_D + 19)
+    ld_a(R_MODE)
+    and_imm_a(0x04)
+    a.jcond(COND_ZA, 0, "rd_di_apply")
+    st_imm(T0, R_D + 18)
+    a.label("rd_di_apply")
+    a.call("sub_apply_vel_val1")
     a.call("sub_road_common_init")
     a.jp("rd_cnt_common")
 
-    # OP01/0D/0F continuation segment (R_W_ACC, R_H_ACC, R_SCALE already updated)
+    # OP01/0D/0F continuation segment: advance pos += vel FIRST so w3->out0 stays fast,
+    # then defer vel += w1/w2<<8 and val1 += w3 until after out3 is consumed.
     a.label("rd_seg_go")
-    ld_a(R_W_ACC); send_inline(SRC_A)
-    mul_m_ab(R_W_ACC, R_SCALE, R_OUT1); send_inline(SRC_A)
-    ld_a(R_H_ACC); send_inline(SRC_A)
-    mul_m_ab(R_H_ACC, R_SCALE, R_OUT3); send_inline(SRC_A)
+    st_imm(T1, R_XPOS_LO); a.call("sub_add32_pair")
+    ld_a(R_XPOS_HI)
+    a.op(src=SRC_A, dst=DST_DR)         # emit out0 = X_pos_hi
+    a.label("rdsg_w0")
+    a.jcond(COND_RQM, 1, "rdsg_w0")
+    mul_m_ab(R_XPOS_HI, R_SCALE, R_OUT1)
+    a.op(src=SRC_A, dst=DST_DR)         # emit out1
+    a.label("rdsg_w1")
+    a.jcond(COND_RQM, 1, "rdsg_w1")
+    st_imm(T1, R_YPOS_LO); a.call("sub_add32_pair")
+    ld_a(R_YPOS_HI)
+    a.op(src=SRC_A, dst=DST_DR)         # emit out2 = Y_pos_hi
+    a.label("rdsg_w2")
+    a.jcond(COND_RQM, 1, "rdsg_w2")
+    mul_m_ab(R_YPOS_HI, R_SCALE, R_OUT3)
+    a.op(src=SRC_A, dst=DST_DR)         # emit out3
+    a.label("rdsg_w3")
+    a.jcond(COND_RQM, 1, "rdsg_w3")
+    # Deferred velocity + val1 updates (TG3000 polls $c000 for cnt)
+    st_imm(T0, R_D + 19)
+    a.call("sub_apply_vel_val1")
+    st_imm(R_SEG1_NEG, 0)
     a.jp("rd_cnt_common")
 
     # OP07/10 header (preserves R_VAL1 on segment 2+)
@@ -1096,6 +1168,7 @@ def build_program() -> list[int]:
     a.op(src=SRC_A, dst=DST_DR)         # emit out3
     a.label("rd7_w3")
     a.jcond(COND_RQM, 1, "rd7_w3")
+    st_imm(R_SEG1_NEG, 0)
     ld_a(R_FIRST_SEG)
     test_a()
     a.jcond(COND_ZA, 1, "rd_cnt_common")
@@ -1107,10 +1180,39 @@ def build_program() -> list[int]:
     a.call("sub_road_common_init")
 
     a.label("rd_cnt_common")
-    # cnt = max(0, prev_y - out3)
+    st_imm(R_CLIP_ROWS, 0)
+    # On seg 1 of OP01/0D/0F: if prev_y >= 0 and out3 < 0 -> cnt = 0
+    ld_a(R_SEG1_NEG); test_a()
+    a.jcond(COND_ZA, 1, "rd_cnt_raw")
+    ld_a(R_PREV_Y); test_a()
+    a.jcond(COND_SA0, 1, "rd_cnt_raw")
+    ld_a(R_OUT3); test_a()
+    a.jcond(COND_SA0, 1, "rd_cnt_zero")
+    a.label("rd_cnt_raw")
+    # raw_cnt = prev_y - out3 (signed; if <= 0, cnt = 0)
     ld_a(R_PREV_Y)
     sub_mem(R_OUT3)
-    a.jcond(COND_SA0, 0, "rd_cnt_ok")
+    a.jcond(COND_SA0, 1, "rd_cnt_zero")
+    a.jcond(COND_ZA, 1, "rd_cnt_zero")
+    st_a(R_RAW_CNT)
+    # Check d[3] top-scanline clip: if out3 < d[3] (signed), clip_rows = d[3] - out3
+    ld_a(R_OUT3)
+    sub_mem(R_D3)
+    a.jcond(COND_SA0, 0, "rd_cnt_noclip")
+    mov(T7, R_D3)                       # next segment prev_y = d[3] when clipped
+    ld_a(R_D3)
+    sub_mem(R_OUT3)
+    st_a(R_CLIP_ROWS)
+    ld_a(R_PREV_Y)
+    sub_mem(R_D3)
+    a.jcond(COND_SA0, 1, "rd_cnt_zero")
+    a.jcond(COND_ZA, 1, "rd_cnt_zero")
+    a.jp("rd_cnt_ok")
+    a.label("rd_cnt_noclip")
+    mov(T7, R_OUT3)                     # next segment prev_y = out3
+    ld_a(R_RAW_CNT)
+    a.jp("rd_cnt_ok")
+    a.label("rd_cnt_zero")
     a.ld(DST_A, 0)
     a.label("rd_cnt_ok")
     st_a(R_CNT)
@@ -1170,43 +1272,86 @@ def build_program() -> list[int]:
     a.jcond(COND_ZA, 0, "rd_sh_lp")
     a.label("rd_noshade")
 
-    # Setup DDA1 and DDA2 (we already know R_CNT > 0)
-    ld_a(R_CNT)
+    # Setup DDA1 and DDA2 using unclipped raw_cnt (we already know R_CNT > 0)
+    ld_a(R_RAW_CNT)
+    st_a(T0)
+    sub_imm_a(256)
+    a.jcond(COND_SA0, 1, "rd_rc_ok")
+    st_imm(T0, 255)
+    a.label("rd_rc_ok")
+    ld_a(T0)
     a.op(src=SRC_A, dst=DST_RP)
     a.op(alu=ALU_NOP)
     a.op(src=SRC_ROM, dst=DST_A)
     st_a(R_RECIP)
     # cur_p = mul_m(d10, scale)
     mul_m_ab(R_D10, R_SCALE, R_CUR_P)
-    # t_val1 = val1 + cnt - (prev_p - cur_p)
+    # t_val1 = val1 + raw_cnt - (prev_p - cur_p)
     ld_a(R_VAL1)
-    add_mem(R_CNT)
+    add_mem(R_RAW_CNT)
     sub_mem(R_PREV_P)
     add_mem(R_CUR_P)
     st_a(T4)                            # t_val1
-    sub_mem(R_VAL1)
+    # t_val2: if d8 < 0 -> pin to 0xFF80; else (d8 + 0x0100 if d8 >= 0x0100 else d8) + out1
+    ld_a(R_D8); test_a()
+    a.jcond(COND_SA0, 0, "rd_tv2_pos")
+    a.ld(DST_A, 0xFF80)
+    a.jp("rd_tv2_set")
+    a.label("rd_tv2_pos")
     st_a(T0)
-    mov(T1, R_CNT)
+    sub_imm_a(0x0100)
+    a.jcond(COND_SA0, 1, "rd_tv2_small")
+    ld_a(T0); add_imm_a(0x0100)
+    a.jp("rd_tv2_add")
+    a.label("rd_tv2_small")
+    ld_a(T0)
+    a.label("rd_tv2_add")
+    add_mem(R_OUT1)
+    a.label("rd_tv2_set")
+    st_a(T5)                            # t_val2
+    # Compact 2-iteration DDA setup for V1 (T4, R_VAL1, R_V1_SLO) and V2 (T5, R_VAL2, R_V2_SLO)
+    st_imm(T6, 0)
+    a.label("rd_dda_lp")
+    ld_a(T6); test_a(); a.jcond(COND_ZA, 0, "rd_dda_2")
+    ld_a(T4); sub_mem(R_VAL1); st_a(T0)
+    a.jp("rd_dda_go")
+    a.label("rd_dda_2")
+    ld_a(T5); sub_mem(R_VAL2); st_a(T0)
+    a.label("rd_dda_go")
+    mov(T1, R_RAW_CNT)
     mov(T2, R_RECIP)
     a.call("sub_dda_step")              # T2=step_lo, T3=step_hi
-    mov(R_V1_SLO, T2); mov(R_V1_SHI, T3)
-    st_imm(R_V1_LO, 0); mov(R_V1_HI, R_VAL1)
-    # t_val2 = d8 + 0x0100 + out1
-    ld_a(R_D8)
-    add_imm_a(0x0100)
-    add_mem(R_OUT1)
-    st_a(T5)                            # t_val2
-    sub_mem(R_VAL2)
+    dp(T2); a.op(src=SRC_RAM, dst=DST_TR, dpl=DPL_INC); a.op(src=SRC_RAM, dst=DST_TRB)
+    ld_a(T6); test_a(); a.jcond(COND_ZA, 0, "rd_dda_st2")
+    # V1 display starts at R_VAL1 + R_D[21] (transient segment offset, not carried in R_VAL1)
+    ld_a(R_VAL1); add_mem(R_D + 21); a.op(src=SRC_A, dst=DST_B)
+    dp(R_V1_SLO); a.jp("rd_dda_wr")
+    a.label("rd_dda_st2")
+    ld_b(R_VAL2); dp(R_V2_SLO)
+    a.label("rd_dda_wr")
+    a.op(src=SRC_TR, dst=DST_RAM, dpl=DPL_INC)
+    a.ld(DST_A, 0); a.op(src=SRC_A, dst=DST_RAM, dpl=DPL_INC)
+    a.op(src=SRC_B, dst=DST_RAM, dpl=DPL_INC)
+    a.op(src=SRC_TRB, dst=DST_RAM)
+    ld_a(T6); test_a(); a.jcond(COND_ZA, 0, "rd_dda_dn")
+    st_imm(T6, 1)
+    a.jp("rd_dda_lp")
+    a.label("rd_dda_dn")
+    # If clipped at top scanline d[3], pre-advance DDAs by clip_rows (and adjust v1_hi)
+    ld_a(R_CLIP_ROWS); test_a()
+    a.jcond(COND_ZA, 1, "rd_clip_done")
     st_a(T0)
-    mov(T1, R_CNT)
-    mov(T2, R_RECIP)
-    a.call("sub_dda_step")
-    mov(R_V2_SLO, T2); mov(R_V2_SHI, T3)
-    st_imm(R_V2_LO, 0); mov(R_V2_HI, R_VAL2)
+    ld_a(R_V1_HI); sub_mem(R_CLIP_ROWS); st_a(R_V1_HI)
+    a.label("rd_clip_lp")
+    dda_advance(R_V1_SLO)
+    dda_advance(R_V2_SLO)
+    ld_a(T0); a.op(alu=ALU_DEC, acc=ACC_A); st_a(T0)
+    a.jcond(COND_ZA, 0, "rd_clip_lp")
+    a.label("rd_clip_done")
 
     # Tight unpolled emit loop:
     #   X -> val1: 4 cyc (budget 12.0)
-    #   val1 -> val2: <= 15 cyc (budget 24.8)
+    #   val1 -> val2: <= 18 cyc (budget 24.8)
     #   val2 -> next X: <= 29 cyc (budget 36.0)
     a.label("rd_emit_lp")
     ld_a(R_X_ADDR)
@@ -1217,7 +1362,12 @@ def build_program() -> list[int]:
     a.op(src=SRC_A, dst=DST_DR)         # emit val1 (4 cyc from X!)
     a.label("rd_em_w1")
     a.jcond(COND_RQM, 1, "rd_em_w1")
-    # val2 = 0x0380 if v2_pin else clamp(v2_hi, 0, 0x0380)
+    # val2 = 0xFF80 if d8<0 else (0x0380 if v2_pin else clamp(v2_hi, 0, 0x0380))
+    ld_a(R_D8); test_a()
+    a.jcond(COND_SA0, 0, "rd_v2_np")
+    a.ld(DST_TR, 0xFF80)
+    a.jp("rd_v2_emit")
+    a.label("rd_v2_np")
     ld_a(R_V2_PIN)
     test_a()
     a.jcond(COND_ZA, 0, "rd_v2_pin")
@@ -1232,7 +1382,7 @@ def build_program() -> list[int]:
     a.label("rd_v2_pin")
     a.ld(DST_TR, 0x0380)
     a.label("rd_v2_emit")
-    a.op(src=SRC_TR, dst=DST_DR)        # emit val2 (<= 15 cyc from val1!)
+    a.op(src=SRC_TR, dst=DST_DR)        # emit val2 (<= 18 cyc from val1!)
     a.label("rd_em_w2")
     a.jcond(COND_RQM, 1, "rd_em_w2")
     # Gap 3: dec cnt first so on the final triplet we arm RQM=1 for rd_next_seg at cyc 6!
@@ -1256,7 +1406,7 @@ def build_program() -> list[int]:
     mov(R_VAL1, T4)
     mov(R_VAL2, T5)
     mov(R_PREV_P, R_CUR_P)
-    mov(R_PREV_Y, R_OUT3)
+    mov(R_PREV_Y, T7)                   # precomputed: d[3] if clipped, else out3
     a.jp("rd_ns_w")
 
     # Next segment command / continuation (SRC_DRNF so 0x8000 never echoes; re-arm at cyc 6 << 12)
@@ -1268,12 +1418,11 @@ def build_program() -> list[int]:
     st_a(T0)
     sub_imm_a(0x8000)
     a.jcond(COND_ZA, 1, "done_ffff")
-    a.op(src=SRC_DR, dst=DST_NON)       # arm RQM=1 at cyc 6 (budget 12) for off/d_h/d12
+    a.op(src=SRC_DR, dst=DST_NON)       # arm RQM=1 at cyc 6 (budget 12) for off/w1/d12
     ld_a(T0)
     sub_imm_a(0x8001)
     a.jcond(COND_ZA, 0, "rd_cont")
-    # 0x8001 split-road branch (OP0F): read (off, a, b), w_acc += a + b, loop back to rd_next_seg
-    # (so a following 0x8000 on the final slice exits cleanly instead of being read as scale!)
+    # 0x8001 split-road branch (OP0F): read (off, a, b), X_pos_hi += a, X_vel = (b, 0)
     lbl = uid("rds0")
     a.label(lbl); a.jcond(COND_RQM, 1, lbl)
     a.op(src=SRC_DR, dst=DST_NON)       # split offset (re-arms RQM=1 for a)
@@ -1283,23 +1432,25 @@ def build_program() -> list[int]:
     lbl = uid("rds2")
     a.label(lbl); a.jcond(COND_RQM, 1, lbl)
     a.op(src=SRC_DRNF, dst=DST_A); st_a(T2)  # b (next iteration re-arms via rd_next_seg)
-    ld_a(R_W_ACC); add_mem(T1); add_mem(T2); st_a(R_W_ACC)
+    ld_a(R_XPOS_HI); add_mem(T1); st_a(R_XPOS_HI)
+    mov(R_XVEL_HI, T2)
+    st_imm(R_XVEL_LO, 0)
     a.jp("rd_next_seg")
     a.label("rd_cont")
     mov(R_SCALE, T0)
     ld_a(R_MODE)
     and_imm_a(0x01)
     a.jcond(COND_ZA, 0, "rd_cont_07")
-    # OP01/0D/0F continuation: (d_h, d_w, x_off); RQM=1 already armed for d_h!
+    # OP01/0D/0F continuation: (w1, w2, w3) -> R_D+19..R_D+21; RQM=1 already armed for w1!
     lbl = uid("rdc0")
     a.label(lbl); a.jcond(COND_RQM, 1, lbl)
-    a.op(src=SRC_DR, dst=DST_A); add_mem(R_H_ACC); st_a(R_H_ACC)
+    a.op(src=SRC_DR, dst=DST_A); st_a(R_D + 19)
     lbl = uid("rdc1")
     a.label(lbl); a.jcond(COND_RQM, 1, lbl)
-    a.op(src=SRC_DR, dst=DST_A); add_mem(R_W_ACC); st_a(R_W_ACC)
+    a.op(src=SRC_DR, dst=DST_A); st_a(R_D + 20)
     lbl = uid("rdc2")
     a.label(lbl); a.jcond(COND_RQM, 1, lbl)
-    a.op(src=SRC_DRNF, dst=DST_NON)     # x_off (next is out0)
+    a.op(src=SRC_DRNF, dst=DST_A); st_a(R_D + 21)
     a.jp("rd_seg_go")
 
     a.label("rd_cont_07")
@@ -1314,26 +1465,41 @@ def build_program() -> list[int]:
     a.label("cmd_08")
     read_seq(R8_INIT, 32, end_rqm=True)      # INIT[0..31] -> 0x80..0x9F
     read_seq(R8_INIT_HI, 13, set_rqm=False)  # INIT[32..44] -> 0xC0..0xCC
-    # Compute initial l1, r1, l2, r2 and emit start word (r1<<8)|l1
+    # Compute unclamped initial l1, r1, l2, r2 and emit clamped start word (r1<<8)|l1
     st_imm(R8_BASE_FLAG, 0)
-    mov(T0, R8_INIT + 16); mov(T1, R8_INIT_HI + 9); mov(T2, R8_INIT + 4); mov(T3, R8_INIT + 0)
-    a.call("sub_op08_adj"); st_a(R8_L1)
-    mov(T0, R8_INIT + 17); mov(T1, R8_INIT_HI + 10); mov(T2, R8_INIT + 5); mov(T3, R8_INIT + 1)
-    a.call("sub_op08_adj"); st_a(R8_R1)
-    mov(T0, R8_INIT + 18); mov(T1, R8_INIT_HI + 11); mov(T2, R8_INIT + 6); mov(T3, R8_INIT + 2)
-    a.call("sub_op08_adj"); st_a(R8_L2)
-    mov(T0, R8_INIT + 19); mov(T1, R8_INIT_HI + 12); mov(T2, R8_INIT + 7); mov(T3, R8_INIT + 3)
-    a.call("sub_op08_adj"); st_a(R8_R2)
-    ld_a(R8_R1)
+    st_imm(T2, R8_INIT + 16)
+    st_imm(T3, R8_INIT_HI + 9)
+    st_imm(T5, R8_L1)
+    st_imm(T6, 4)
+    a.label("c08_adj_lp")
+    ld_a(T2); a.op(src=SRC_A, dst=DST_DP); a.op(src=SRC_RAM, dst=DST_A); st_a(T0)
+    ld_a(T3); a.op(src=SRC_A, dst=DST_DP); a.op(src=SRC_RAM, dst=DST_A); st_a(T1)
+    a.call("sub_op08_adj")
+    ld_b(T5); a.op(src=SRC_B, dst=DST_DP); a.op(src=SRC_A, dst=DST_RAM)
+    ld_a(T2); a.op(alu=ALU_INC, acc=ACC_A); st_a(T2)
+    ld_a(T3); a.op(alu=ALU_INC, acc=ACC_A); st_a(T3)
+    ld_a(T5); a.op(alu=ALU_INC, acc=ACC_A); st_a(T5)
+    ld_a(T6); a.op(alu=ALU_DEC, acc=ACC_A); st_a(T6)
+    a.jcond(COND_ZA, 0, "c08_adj_lp")
+    dp(R8_INIT + 4); a.op(src=SRC_RAM, dst=DST_TR, dpl=DPL_INC); a.op(src=SRC_RAM, dst=DST_B)
+    dp(R8_LO_L); a.op(src=SRC_TR, dst=DST_RAM); dp(R8_LO_R); a.op(src=SRC_B, dst=DST_RAM)
+    dp(R8_INIT + 0); a.op(src=SRC_RAM, dst=DST_TR, dpl=DPL_INC); a.op(src=SRC_RAM, dst=DST_B)
+    dp(R8_HI_L); a.op(src=SRC_TR, dst=DST_RAM); dp(R8_HI_R); a.op(src=SRC_B, dst=DST_RAM)
+    ld_a(R8_L1); st_imm(T4, R8_LO_L); a.call("sub_clamp_pair"); a.op(src=SRC_A, dst=DST_TR)
+    ld_a(R8_R1); st_imm(T4, R8_LO_R); a.call("sub_clamp_pair")
     a.op(alu=ALU_XCHG, acc=ACC_A)
     and_imm_a(0xFF00)
-    ld_b(R8_L1)
-    a.op(alu=ALU_OR, acc=ACC_A, p=P_IDB, src=SRC_B)
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_IDB, src=SRC_TR)
     send_inline(SRC_A)
-    mov(R8_ADDR1, R8_INIT + 20)
-    mov(R8_ADDR2, R8_INIT + 22)
-    mov(R8_PY1, R8_INIT + 24)
-    mov(R8_PY2, R8_INIT + 26)
+    # Copy R8_INIT+20/22/24 -> R8_ADDR1/R8_ADDR2/R8_PY1 (consecutive 0xAD..0xAF) and +26 -> R8_PY2
+    dp(R8_INIT + 20); a.op(src=SRC_RAM, dst=DST_TR, dpl=DPL_INC); a.op(dpl=DPL_INC)
+    a.op(src=SRC_RAM, dst=DST_TRB, dpl=DPL_INC); a.op(dpl=DPL_INC)
+    a.op(src=SRC_RAM, dst=DST_A, dpl=DPL_INC); a.op(dpl=DPL_INC)
+    a.op(src=SRC_RAM, dst=DST_B)
+    dp(R8_ADDR1); a.op(src=SRC_TR, dst=DST_RAM, dpl=DPL_INC)
+    a.op(src=SRC_TRB, dst=DST_RAM, dpl=DPL_INC)
+    a.op(src=SRC_A, dst=DST_RAM)
+    st_b(R8_PY2)
 
     # Main 9-word loop (LP[0..8] at 0xA4..0xAC)
     a.label("c08_lp")
@@ -1394,12 +1560,71 @@ def build_program() -> list[int]:
             a.op(src=SRC_A, dst=DST_RAM, dpl=DPL_INC)
     a.ret()
 
+    a.label("sub_clamp_pair")
+    # In: A = val, T4 = lo_addr (hi_addr == lo_addr + 1 in same 16-word page)
+    # Out: A = clamp(val, RAM[lo], RAM[hi]). Clobbers A, B, DP.
+    a.op(src=SRC_A, dst=DST_B)
+    ld_a(T4); a.op(src=SRC_A, dst=DST_DP)
+    a.op(src=SRC_B, dst=DST_A)
+    a.op(alu=ALU_SUB, acc=ACC_A, p=P_RAM)
+    a.jcond(COND_SA0, 1, "scl_lo")
+    a.op(src=SRC_B, dst=DST_A, dpl=DPL_INC)
+    a.op(alu=ALU_SUB, acc=ACC_A, p=P_RAM)
+    a.jcond(COND_SA0, 1, "scl_ok")
+    a.op(src=SRC_RAM, dst=DST_A)
+    a.ret()
+    a.label("scl_lo")
+    a.op(src=SRC_RAM, dst=DST_A)
+    a.ret()
+    a.label("scl_ok")
+    a.op(src=SRC_B, dst=DST_A)
+    a.ret()
+
+    a.label("sub_apply_vel_val1")
+    # In: T0 = R_D+19 (OP01/0F) or R_D+18 (OP0D).
+    # Y_vel += s16(RAM[T0]) << 8; X_vel += s16(RAM[T0+1]) << 8; R_VAL1 += RAM[T0+2]
+    st_imm(T1, R_YVEL_LO)
+    st_imm(T2, 2)
+    a.label("savv_lp")
+    ld_a(T0); a.op(src=SRC_A, dst=DST_DP); a.op(src=SRC_RAM, dst=DST_A)
+    a.op(src=SRC_A, dst=DST_TR, alu=ALU_XCHG, acc=ACC_A)
+    and_imm_a(0xFF00); a.op(src=SRC_A, dst=DST_TRB)
+    a.op(src=SRC_TR, dst=DST_A); and_imm_a(0xFF00)
+    a.op(src=SRC_A, dst=DST_K); a.ld(DST_L, 0x0080)
+    a.ld(DST_B, 0); a.op(alu=ALU_OR, acc=ACC_B, p=P_M)
+    ld_a(T1); a.op(src=SRC_A, dst=DST_DP)
+    a.op(src=SRC_TRB, dst=DST_A)
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_RAM); a.op(src=SRC_A, dst=DST_RAM, dpl=DPL_INC)
+    a.op(alu=ALU_ADC, acc=ACC_B, p=P_RAM); a.op(src=SRC_B, dst=DST_RAM)
+    ld_a(T0); a.op(alu=ALU_INC, acc=ACC_A); st_a(T0)
+    ld_a(T1); add_imm_a(4); st_a(T1)
+    ld_a(T2); a.op(alu=ALU_DEC, acc=ACC_A); st_a(T2)
+    a.jcond(COND_ZA, 0, "savv_lp")
+    ld_a(T0); a.op(src=SRC_A, dst=DST_DP); a.op(src=SRC_RAM, dst=DST_A)
+    st_a(R_D + 21)                      # transient v1 offset (d21 / d20 / w3)
+    a.ret()
+
+    a.label("sub_add32_pair")
+    # In: T1 = RAM addr of pos_lo (pos_lo, pos_hi, vel_lo, vel_hi consecutive in page 0xD0..0xD7)
+    ld_a(T1)
+    add_imm_a(2)
+    a.op(src=SRC_A, dst=DST_DP)
+    a.op(src=SRC_RAM, dst=DST_A, dpl=DPL_INC)   # A = vel_lo, DP = vel_hi
+    a.op(src=SRC_RAM, dst=DST_B, dpl=DPL_DEC)   # B = vel_hi, DP = vel_lo
+    a.op(dpl=DPL_DEC)                           # DP = pos_hi
+    a.op(dpl=DPL_DEC)                           # DP = pos_lo
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_RAM)       # A = pos_lo + vel_lo, CA set
+    a.op(src=SRC_A, dst=DST_RAM, dpl=DPL_INC)   # store pos_lo, DP = pos_hi (CA kept)
+    a.op(alu=ALU_ADC, acc=ACC_B, p=P_RAM)       # B = pos_hi + vel_hi + CA
+    a.op(src=SRC_B, dst=DST_RAM)                # store pos_hi
+    a.ret()
+
     a.label("sub_road_common_init")
     mov(R_PREV_Y, R_D + 2)
+    mov(R_D3, R_D + 3)
     mov(R_X_ADDR, R_D + 9)
     mov(R_D8, R_D + 8)
-    mov(R_D10, R_D + 10)
-    mov(R_PREV_P, R_D + 10)
+    ld_a(R_D + 10); st_a(R_D10); st_a(R_PREV_P)
     ld_a(R_D8)
     sub_imm_a(0x0200)
     st_imm(R_V2_PIN, 0)
@@ -1407,10 +1632,16 @@ def build_program() -> list[int]:
     st_imm(R_V2_PIN, 1)
     a.label("srci_nopin")
     ld_a(R_D8)
+    test_a()
+    a.jcond(COND_SA0, 0, "srci_v2pos")
+    st_imm(R_VAL2, 0xFF80)
+    a.jp("srci_e6")
+    a.label("srci_v2pos")
     a.op(alu=ALU_SHL1, acc=ACC_A)
     and_imm_a(0xFFFE)
     st_a(R_VAL2)
     # Init OP0F/OP10 shading table here (deferred until after out3 is consumed!)
+    a.label("srci_e6")
     ld_a(R_MODE)
     and_imm_a(0x02)
     a.jcond(COND_ZA, 1, "srci_ret")
@@ -1420,15 +1651,14 @@ def build_program() -> list[int]:
 
     a.label("sub_clear_oam")
     st_imm(R_SPR_IDX, 0)
-    # 0x00..0x2F (3 x 16-word pages: 16 OAM_HI + 32 BAND_CNT)
-    for page in (0x00, 0x10, 0x20):
-        dp(page)
-        a.ld(DST_B, 16)
-        lbl = uid("sco")
-        a.label(lbl)
-        a.ld(DST_A, 0)
-        a.op(src=SRC_A, dst=DST_RAM, dpl=DPL_INC, alu=ALU_DEC, acc=ACC_B)
-        a.jcond(COND_ZB, 0, lbl)
+    st_imm(T0, 0x0000)
+    st_imm(T1, 48)
+    a.label("sco_lp")
+    ld_a(T0); a.op(src=SRC_A, dst=DST_DP)
+    a.ld(DST_B, 0); a.op(src=SRC_B, dst=DST_RAM)
+    a.op(alu=ALU_INC, acc=ACC_A); st_a(T0)
+    ld_a(T1); a.op(alu=ALU_DEC, acc=ACC_A); st_a(T1)
+    a.jcond(COND_ZA, 0, "sco_lp")
     a.ret()
 
     a.label("sub_oam_emit")
@@ -1524,78 +1754,106 @@ def build_program() -> list[int]:
     a.ret()
 
     a.label("sub_op08_adj")
-    # In: T0=base, T1=off, T2=lo, T3=hi, R8_INIT_HI+7=INIT[39]=cam
-    ld_a(T1)
-    test_a()
-    a.jcond(COND_SA0, 1, "s8a_noadj")
-    a.jcond(COND_ZA, 1, "s8a_noadj")
-    a.op(alu=ALU_DEC, acc=ACC_A)
-    a.label("s8a_noadj")
+    # In: T0=base, T1=off, R8_INIT_HI+4=INIT[36]=scale, R8_INIT_HI+7=INIT[39]=cam
+    # Returns unclamped base + mul_m(off, scale) - cam in A.
+    mul_m_ab(T1, R8_INIT_HI + 4)
     add_mem(T0)
     sub_mem(R8_INIT_HI + 7)
-    st_a(T4)
-    # T2/T3 are not consecutive, so copy to R8_LO_L/R8_HI_L (0xBE/0xBF)
-    mov(R8_LO_L, T2)
-    mov(R8_HI_L, T3)
-    inline_clamp(T4, R8_LO_L, R8_HI_L)
     a.ret()
 
     a.label("sub_op08_batch")
     ld_a(R8_BASE_FLAG)
     test_a()
     a.jcond(COND_ZA, 0, "s8b_b2")
-    # Batch 1
-    ld_a(R8_PY1); sub_mem(R8_LP + 2)
-    a.jcond(COND_SA0, 0, "s8b_n1_ok"); a.ld(DST_A, 0)
-    a.label("s8b_n1_ok"); st_a(R8_N)
-    test_a(); a.jcond(COND_ZA, 0, "s8b_b1_go")
-    send_imm(0x0000)                    # N == 0: emit immediately and return
-    a.ret()
-    a.label("s8b_b1_go")
-    mov(R8_CADDR, R8_ADDR1)
-    mov(R8_LO_L, R8_INIT + 4); mov(R8_HI_L, R8_INIT + 0)
-    mov(R8_LO_R, R8_INIT + 5); mov(R8_HI_R, R8_INIT + 1)
-    mul_m_ab(R8_LP + 0, R8_LP + 5, T0)
-    ld_a(R8_INIT + 16); add_mem(T0); sub_mem(R8_LP + 3); st_a(R8_TL)
-    mul_m_ab(R8_LP + 0, R8_LP + 6, T0)
-    ld_a(R8_INIT + 17); add_mem(T0); sub_mem(R8_LP + 3); st_a(R8_TR)
-    mov(R8_LH, R8_L1); mov(R8_RH, R8_R1)
-    a.jp("s8b_run")
-
+    # Batch 1 setup (T2 = 0 offset)
+    st_imm(T2, 0)
+    mov(T0, R8_LP + 2); mov(T1, R8_INIT + 28); mov(T3, R8_PY1); mov(R8_CADDR, R8_ADDR1)
+    a.jp("s8b_yc")
     a.label("s8b_b2")
-    ld_a(R8_PY2); sub_mem(R8_LP + 4)
-    a.jcond(COND_SA0, 0, "s8b_n2_ok"); a.ld(DST_A, 0)
-    a.label("s8b_n2_ok"); st_a(R8_N)
-    test_a(); a.jcond(COND_ZA, 0, "s8b_b2_go")
+    # Batch 2 setup (T2 = 2 offset)
+    st_imm(T2, 2)
+    mov(T0, R8_LP + 4); mov(T1, R8_INIT + 30); mov(T3, R8_PY2); mov(R8_CADDR, R8_ADDR2)
+    a.label("s8b_yc")
+    # Clamp y_tgt = max(y_in, y_min) -> T6
+    ld_a(T0); sub_mem(T1)
+    a.jcond(COND_SA0, 1, "s8b_ymin")
+    ld_a(T0)
+    a.jp("s8b_yok")
+    a.label("s8b_ymin")
+    ld_a(T1)
+    a.label("s8b_yok")
+    st_a(T6)
+    ld_a(T3); sub_mem(T6)
+    a.jcond(COND_SA0, 0, "s8b_nok"); a.ld(DST_A, 0)
+    a.label("s8b_nok"); st_a(R8_N)
+    test_a(); a.jcond(COND_ZA, 0, "s8b_go")
     send_imm(0x0000)                    # N == 0: emit immediately and return
     a.ret()
-    a.label("s8b_b2_go")
-    mov(R8_CADDR, R8_ADDR2)
-    mov(R8_LO_L, R8_INIT + 6); mov(R8_HI_L, R8_INIT + 2)
-    mov(R8_LO_R, R8_INIT + 7); mov(R8_HI_R, R8_INIT + 3)
-    mul_m_ab(R8_LP + 0, R8_LP + 7, T0)
-    ld_a(R8_INIT + 18); add_mem(T0); sub_mem(R8_LP + 3); st_a(R8_TL)
-    mul_m_ab(R8_LP + 0, R8_LP + 8, T0)
-    ld_a(R8_INIT + 19); add_mem(T0); sub_mem(R8_LP + 3); st_a(R8_TR)
-    mov(R8_LH, R8_L2); mov(R8_RH, R8_R2)
+    a.label("s8b_go")
+    # Load consecutive (LO_L, LO_R), (HI_L, HI_R), (LH, RH) using batch offset T2 (0 or 2)
+    def rd_pair(src_base: int, dst_lo: int, dst_hi: int):
+        ld_a(T2); add_imm_a(src_base); a.op(src=SRC_A, dst=DST_DP)
+        a.op(src=SRC_RAM, dst=DST_TR, dpl=DPL_INC)
+        a.op(src=SRC_RAM, dst=DST_B)
+        dp(dst_lo); a.op(src=SRC_TR, dst=DST_RAM)
+        dp(dst_hi); a.op(src=SRC_B, dst=DST_RAM)
+
+    rd_pair(R8_INIT + 4, R8_LO_L, R8_LO_R)
+    rd_pair(R8_INIT + 0, R8_HI_L, R8_HI_R)
+    rd_pair(R8_L1, R8_LH, R8_RH)
+    # TL = INIT[16+off] + mul_m(LP[0], LP[5+off]) - LP[3]
+    # TR = INIT[17+off] + mul_m(LP[0], LP[6+off]) - LP[3]
+    st_imm(T3, 0)
+    a.label("s8b_tlr_lp")
+    ld_a(R8_LP + 0); a.op(src=SRC_A, dst=DST_K)
+    ld_a(T2); add_mem(T3); add_imm_a(R8_LP + 5); a.op(src=SRC_A, dst=DST_DP)
+    a.op(src=SRC_RAM, dst=DST_L)
+    ld_a(T2); add_mem(T3); add_imm_a(R8_INIT + 16); a.op(src=SRC_A, dst=DST_DP)
+    a.op(src=SRC_RAM, dst=DST_A)
+    a.ld(DST_B, 0); a.op(alu=ALU_OR, acc=ACC_B, p=P_M)
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_IDB, src=SRC_B)
+    sub_mem(R8_LP + 3)
+    ld_b(T3); a.op(alu=ALU_OR, acc=ACC_B, p=P_IDB, src=SRC_B)
+    a.jcond(COND_ZB, 0, "s8b_st_tr")
+    st_a(R8_TL)
+    st_imm(T3, 1)
+    a.jp("s8b_tlr_lp")
+    a.label("s8b_st_tr")
+    st_a(R8_TR)
 
     a.label("s8b_run")
     ld_a(R8_N); a.op(src=SRC_A, dst=DST_RP); a.op(alu=ALU_NOP); a.op(src=SRC_ROM, dst=DST_A); st_a(T5)
-    # DDA L
+    # Compact 2-iteration DDA setup for L (R8_TL, R8_LH, R8_LSL) and R (R8_TR, R8_RH, R8_RSL)
+    st_imm(T3, 0)
+    a.label("s8b_dda_lp")
+    ld_a(T3); test_a(); a.jcond(COND_ZA, 0, "s8b_dr")
     ld_a(R8_TL); sub_mem(R8_LH); st_a(T0)
-    mov(T1, R8_N); mov(T2, T5)
-    a.call("sub_dda_step")
-    mov(R8_LSL, T2); mov(R8_LSH, T3); st_imm(R8_LL, 0)
-    # DDA R
+    a.jp("s8b_dg")
+    a.label("s8b_dr")
     ld_a(R8_TR); sub_mem(R8_RH); st_a(T0)
+    a.label("s8b_dg")
+    mov(T7, T3)
     mov(T1, R8_N); mov(T2, T5)
     a.call("sub_dda_step")
-    mov(R8_RSL, T2); mov(R8_RSH, T3); st_imm(R8_RL, 0)
+    dp(T2); a.op(src=SRC_RAM, dst=DST_TR, dpl=DPL_INC); a.op(src=SRC_RAM, dst=DST_TRB)
+    ld_a(T7); test_a(); a.jcond(COND_ZA, 0, "s8b_dsr")
+    dp(R8_LSL); a.jp("s8b_dst")
+    a.label("s8b_dsr")
+    dp(R8_RSL)
+    a.label("s8b_dst")
+    a.op(src=SRC_TR, dst=DST_RAM, dpl=DPL_INC)
+    a.ld(DST_B, 0); a.op(src=SRC_B, dst=DST_RAM, dpl=DPL_INC)
+    a.op(dpl=DPL_INC)
+    a.op(src=SRC_TRB, dst=DST_RAM)
+    ld_a(T7); test_a(); a.jcond(COND_ZA, 0, "s8b_dda_dn")
+    st_imm(T3, 1)
+    a.jp("s8b_dda_lp")
+    a.label("s8b_dda_dn")
 
     # Pre-clamp final step targets once before the loop so s8b_last is 10 cyc / 8 cyc!
     # T5 (recip) is dead here -> reuse T5 for packed (clamp(TR)<<8)|clamp(TL).
-    inline_clamp(R8_TL, R8_LO_L, R8_HI_L, DST_TR)
-    inline_clamp(R8_TR, R8_LO_R, R8_HI_R)
+    ld_a(R8_TL); st_imm(T4, R8_LO_L); a.call("sub_clamp_pair"); a.op(src=SRC_A, dst=DST_TR)
+    ld_a(R8_TR); st_imm(T4, R8_LO_R); a.call("sub_clamp_pair")
     a.op(alu=ALU_XCHG, acc=ACC_A)
     and_imm_a(0xFF00)
     a.op(alu=ALU_OR, acc=ACC_A, p=P_IDB, src=SRC_TR)
@@ -1611,11 +1869,14 @@ def build_program() -> list[int]:
     send_inline(SRC_A)
     a.jp("s8b_last")
     a.label("s8b_chk_u8")
-    # Use fast [0, 0xFF] loop when LO_L==0, LO_R==0, HI_L==0xFF, HI_R==0xFF
-    ld_a(R8_LO_L); test_a(); a.jcond(COND_ZA, 0, "s8b_go_gen")
-    ld_a(R8_LO_R); test_a(); a.jcond(COND_ZA, 0, "s8b_go_gen")
-    ld_a(R8_HI_L); sub_imm_a(0x00FF); a.jcond(COND_ZA, 0, "s8b_go_gen")
-    ld_a(R8_HI_R); sub_imm_a(0x00FF); a.jcond(COND_ZA, 0, "s8b_go_gen")
+    # Use fast [0, 0xFF] loop when LO_L|LO_R == 0 and HI_L == HI_R == 0xFF
+    ld_a(R8_LO_L); dp(R8_LO_R); a.op(alu=ALU_OR, acc=ACC_A, p=P_RAM)
+    a.jcond(COND_ZA, 0, "s8b_go_gen")
+    ld_a(R8_HI_L); a.op(src=SRC_A, dst=DST_TR); dp(R8_HI_R)
+    a.op(alu=ALU_AND, acc=ACC_A, p=P_RAM)
+    sub_imm_a(0x00FF); a.jcond(COND_ZA, 0, "s8b_go_gen")
+    a.op(src=SRC_TR, dst=DST_A); a.op(alu=ALU_OR, acc=ACC_A, p=P_RAM)
+    sub_imm_a(0x00FF); a.jcond(COND_ZA, 0, "s8b_go_gen")
     st_imm(T7, 0xFF00)
     # Emit R8_N RIGHT before s8b_lp_u8 so b1_0_a/b2_0_a is ready in ~24 cyc << 33.3!
     ld_a(R8_N)
@@ -1674,14 +1935,14 @@ def build_program() -> list[int]:
     a.label("s8b_lp")
     dda_advance(R8_LSL)
     dda_advance(R8_RSL)
-    inline_clamp(R8_LH, R8_LO_L, R8_HI_L, DST_TR)
+    ld_a(R8_LH); st_imm(T4, R8_LO_L); a.call("sub_clamp_pair"); a.op(src=SRC_A, dst=DST_TR)
     ld_a(R8_CADDR)
     a.op(src=SRC_A, dst=DST_DR)         # emit addr
     sub_imm_a(4); st_a(R8_CADDR)
     a.label("s8b_wa")
     a.jcond(COND_RQM, 1, "s8b_wa")
-    # Gap 1: clamp R + pack + emit (<= 19 cyc; HDMA window bytes are 0..255)
-    inline_clamp(R8_RH, R8_LO_R, R8_HI_R)
+    # Gap 1: clamp R + pack + emit
+    ld_a(R8_RH); st_imm(T4, R8_LO_R); a.call("sub_clamp_pair")
     a.op(alu=ALU_XCHG, acc=ACC_A)
     a.op(alu=ALU_OR, acc=ACC_A, p=P_IDB, src=SRC_TR)
     a.op(src=SRC_A, dst=DST_DR)         # emit (r<<8)|l
@@ -1705,14 +1966,15 @@ def build_program() -> list[int]:
     a.label("s8b_lwd")
     a.jcond(COND_RQM, 1, "s8b_lwd")
 
-    # Unpack final L/R from T5 and save updated state
-    ld_a(T5); and_imm_a(0x00FF); st_a(T6)
-    ld_a(T5); a.op(alu=ALU_XCHG, acc=ACC_A); and_imm_a(0x00FF); st_a(T7)
+    # Save unclamped final targets R8_TL/R8_TR and clamped y_tgt (T6)
+    dp(R8_TL); a.op(src=SRC_RAM, dst=DST_TR, dpl=DPL_INC); a.op(src=SRC_RAM, dst=DST_TRB)
     ld_a(R8_BASE_FLAG); test_a(); a.jcond(COND_ZA, 0, "s8b_sv2")
-    mov(R8_L1, T6); mov(R8_R1, T7); mov(R8_ADDR1, R8_CADDR); mov(R8_PY1, R8_LP + 2)
+    dp(R8_L1); a.op(src=SRC_TR, dst=DST_RAM, dpl=DPL_INC); a.op(src=SRC_TRB, dst=DST_RAM)
+    mov(R8_ADDR1, R8_CADDR); mov(R8_PY1, T6)
     a.ret()
     a.label("s8b_sv2")
-    mov(R8_L2, T6); mov(R8_R2, T7); mov(R8_ADDR2, R8_CADDR); mov(R8_PY2, R8_LP + 4)
+    dp(R8_L2); a.op(src=SRC_TR, dst=DST_RAM, dpl=DPL_INC); a.op(src=SRC_TRB, dst=DST_RAM)
+    mov(R8_ADDR2, R8_CADDR); mov(R8_PY2, T6)
     a.label("s8b_ret")
     a.ret()
 
