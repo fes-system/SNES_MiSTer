@@ -1018,6 +1018,91 @@ def build_suite():
     ] + [0] * 15
     tests.append(("OP09_ATTR_ADD_XCLIP", ops_9x, exp_9x, 0, orig_9x))
 
+    # 13e. OP0F cnt==0 state updates (out3==prev_y and mid-road cnt==0) + OP10 cnt==0
+    d_c0e = [
+        0x0000, 0x0034, 0x0033, 0xFF5B, 0x00BF, 0x00DC, 0x0000, 0x0000,
+        0x0180, 0x0350, 0x00C0, 0x0000, 0x0000, 0x0000, 0x0000, 0x7FFF,
+        0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    ]
+    def q01_c0_ref(d, segs):
+        xlo, xhi = d[17], u16(d[7] + d[18])
+        ylo, yhi = (d[16] << 8) & 0xFF00, u16(d[1] + (s16(d[16]) >> 8))
+        yvlo, yvhi = d[11], d[12]; xvlo, xvhi = d[13], d[14]
+        sc = d[15]; py = s16(d[2]); d3 = s16(d[3]); xa = u16(d[9]); pp = s16(d[10])
+        v1 = s16(d[4] - d[5]); v2 = s16(d[8] << 1)
+        out = []
+        for si, seg in enumerate(segs):
+            if si > 0:
+                sc, w1, w2, w3 = seg
+                t = (((xhi << 16) | xlo) + ((xvhi << 16) | xvlo)) & 0xFFFFFFFF
+                xlo, xhi = t & 0xFFFF, (t >> 16) & 0xFFFF
+                t = (((yhi << 16) | ylo) + ((yvhi << 16) | yvlo)) & 0xFFFFFFFF
+                ylo, yhi = t & 0xFFFF, (t >> 16) & 0xFFFF
+            o0 = xhi; o1 = mul_m(xhi, sc); o2 = yhi; o3 = mul_m(yhi, sc)
+            raw = py - o3
+            cnt = 0 if (si == 0 and py >= 0 and o3 < 0) else max(0, raw)
+            out += [u16(o0), u16(o1), u16(o2), u16(o3), u16(cnt)]
+            tv2 = s16((d[8] + 0x0100 if d[8] >= 0x0100 else d[8]) - (d[7] & 0xFF00) + o1)
+            if cnt > 0:
+                cp = mul_m(d[10], sc)
+                tv1 = s16(v1 + raw - (pp - cp))
+                d1 = dda_q14(v1, tv1, raw)
+                d2 = dda_q14(v2, tv2, raw)
+                for i in range(cnt):
+                    out += [u16(xa - 4 * i), u16(d1[i]), u16(clamp_u8(d2[i], 0, 0x0380))]
+                xa = u16(xa - 4 * cnt); v1 = tv1; v2 = tv2; pp = cp; py = o3
+            else:
+                v2 = tv2
+                if o3 == py:
+                    cp = mul_m(d[10], sc)
+                    v1 = s16(v1 - pp + cp)
+                    pp = cp
+        return out
+
+    ops_c0e = (
+        [("W", 0x000F), ("W", 0x8000)] + [("W", w) for w in d_c0e] + [("R", 5)]
+        + [("W", 0x6000), ("W", 0), ("W", 0), ("W", 0), ("R", 5 + 12 * 3)]
+        + [("W", 0x4000), ("W", 0), ("W", 0), ("W", 0), ("R", 5 + 13 * 3)]
+        + [("W", 0x8000), ("R", 1)]
+    )
+    ops_c0e_orig = ops_c0e[:2] + [("T", 20)] + ops_c0e[2:-1] + [("T", 50), ("R", 1)]
+    tests.append(("OP0F_CNT0_EQ", ops_c0e, q01_c0_ref(d_c0e, [None, (0x6000, 0, 0, 0), (0x4000, 0, 0, 0)]) + [0xFFFF], 1, ops_c0e_orig))
+
+    d_mid = [
+        0x0000, 0x0033, 0x0033, 0xFF5B, 0x00BF, 0x00DC, 0x0000, 0x0000,
+        0x0180, 0x0350, 0x00C0, 0x0000, 0x0000, 0x0000, 0x0020, 0x6000,
+        0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    ]
+    ops_mid = (
+        [("W", 0x000F), ("W", 0x8000)] + [("W", w) for w in d_mid] + [("R", 5 + 13 * 3)]
+        + [("W", 0x6800), ("W", 0), ("W", 0), ("W", 0), ("R", 5)]
+        + [("W", 0x4000), ("W", 0), ("W", 0), ("W", 0), ("R", 5 + 13 * 3)]
+        + [("W", 0x8000), ("R", 1)]
+    )
+    ops_mid_orig = ops_mid[:2] + [("T", 20)] + ops_mid[2:-1] + [("T", 50), ("R", 1)]
+    tests.append(("OP0F_CNT0_MID", ops_mid, q01_c0_ref(d_mid, [None, (0x6800, 0, 0, 0), (0x4000, 0, 0, 0)]) + [0xFFFF], 2, ops_mid_orig))
+
+    d10_c0 = [
+        0x0000, 0x0033, 0x0033, 0xFF5B, 0x00BF, 0x00DC, 0x0000, 0x0000,
+        0x0180, 0x0350, 0x00C0, 0x7FFF, 0x0033, 0x0000, 0x0000, 0x0000, 0x0000,
+    ]
+    ops_10c0 = (
+        [("W", 0x0010), ("W", 0x8000)] + [("W", w) for w in d10_c0] + [("R", 3)]
+        + [("W", 0x457B), ("W", 0x001B), ("W", 0), ("W", 0), ("W", 0), ("W", 0), ("R", 3 + 24 * 3)]
+        + [("W", 0x8000), ("R", 1)]
+    )
+    ops_10c0_orig = ops_10c0[:2] + [("T", 20)] + ops_10c0[2:-1] + [("T", 50), ("R", 1)]
+    cp_10 = mul_m(0x00C0, 0x457B)
+    v1_10_s = s16(-29 - 0x00C0 + 0x00C0)  # s0 o3==py updates prev_p = mul_m(0xC0, 0x7FFF)=0xBF
+    v1_10_s = s16(-29 - 0x00C0 + mul_m(0x00C0, 0x7FFF))
+    v1_10_t = s16(v1_10_s + 24 - (mul_m(0x00C0, 0x7FFF) - cp_10))
+    d1_10 = dda_q14(v1_10_s, v1_10_t, 24)
+    exp_10c0 = [0x0000, 0x0033, 0x0000, 0x0000, 0x001B, 0x0018]
+    for i in range(24):
+        exp_10c0 += [u16(0x0350 - 4 * i), u16(d1_10[i]), 0x0280]
+    exp_10c0.append(0xFFFF)
+    tests.append(("OP10_CNT0_EQ", ops_10c0, exp_10c0, 1, ops_10c0_orig))
+
     return tests
 
 
@@ -1135,14 +1220,15 @@ def test_cycle_budgets(prog: list[int], data: list[int]) -> int:
         sim.write_word(w)
     sim.read_word()  # n1 (polled at 01:89f5)
     c_g1_max = c_g2_max = 0
+    # Measure OP08 fast-loop post-RQM=0 latencies with realistic 6-cyc host read gaps
     for i in range(4):
-        _, ca = sim.read_word()
-        _, cd = sim.read_word()
-        if i > 0:
-            c_g2_max = max(c_g2_max, ca)
-        c_g1_max = max(c_g1_max, cd)
-    chk("OP08_loop_addr->data", c_g1_max, 17)
-    chk("OP08_loop_data->addr", c_g2_max, 31)
+        ca = xfer_after(sim, "R", gap=6)   # consumes addr -> measures until data ready
+        c_g1_max = max(c_g1_max, ca - 1)
+        cd = xfer_after(sim, "R", gap=6)   # consumes data -> measures until next addr ready
+        if i < 3:
+            c_g2_max = max(c_g2_max, cd - 1)
+    checks.append(("OP08_loop_addr->data", c_g1_max, 10))
+    checks.append(("OP08_loop_data->addr", c_g2_max, 25))
     sim.read_word()  # n2
     for _ in range(5):
         sim.read_word()
@@ -1220,9 +1306,9 @@ def test_cycle_budgets(prog: list[int], data: list[int]) -> int:
             cv2_x = max(cv2_x, cx)
         cx_v1 = max(cx_v1, cv1)
         cv1_v2 = max(cv1_v2, cv2)
-    chk("OP0F_emit_X->v1", cx_v1, 12)
-    chk("OP0F_emit_v1->v2", cv1_v2, 24)
-    chk("OP0F_emit_v2->X", cv2_x, 36)
+    chk("OP0F_emit_X->v1", cx_v1, 6)
+    chk("OP0F_emit_v1->v2", cv1_v2, 12)
+    chk("OP0F_emit_v2->X", cv2_x, 25)
     # Continuation segment w3 -> out0 must stay <= 37 cycles
     sim.write_word(0x3000)
     sim.write_word(0xFF40)
@@ -1327,14 +1413,14 @@ def test_unpolled_tg3000_replay(prog: list[int], data: list[int]) -> int:
                 r.uwrite(w0, 20, f"sh{pi}_w0")
                 r.uwrite(w1, 20, f"sh{pi}_w1")
                 r.uread(29, f"sh{pi}_out", ref_op0f_shade(w0, w1, e4))
-        # Replay unpolled triplet reads (12/24/36 cyc); wait first triplet X via poll ($c000 at 03:d0c3)
+        # Replay unpolled triplet reads at tightened TG3000 FastROM gaps (6/18/28 cyc); wait first triplet X via poll ($c000 at 03:d0c3)
         for i in range(cnt):
             if i == 0:
                 r.poll_read("t0_x")
             else:
-                r.uread(36, f"t{i}_x")
-            r.uread(12, f"t{i}_v1")
-            r.uread(24, f"t{i}_v2")
+                r.uread(28, f"t{i}_x")
+            r.uread(6, f"t{i}_v1")
+            r.uread(18, f"t{i}_v2")
         # 0x8001 split followed immediately by 0x8000 exit
         r.uwrite(0x8001, 24, "8001")
         r.uwrite(0x0008, 12, "off")
@@ -1364,9 +1450,9 @@ def test_unpolled_tg3000_replay(prog: list[int], data: list[int]) -> int:
             if i == 0:
                 r.poll_read("t0_x")     # polled at 03:d98d
             else:
-                r.uread(36, f"t{i}_x")
-            r.uread(12, f"t{i}_v1")
-            r.uread(24, f"t{i}_v2")
+                r.uread(28, f"t{i}_x")
+            r.uread(6, f"t{i}_v1")
+            r.uread(18, f"t{i}_v2")
         r.uwrite(0x8000, 24, "8000")
         assert r.poll_read("ffff") == 0xFFFF
 

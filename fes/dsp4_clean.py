@@ -264,6 +264,7 @@ R_9_YBOT = 0x4F
 R_D = 0x50          # 0x50..0x65: 22 input words (OP07 uses 0x50..0x60)
 R_PREV_Y = 0x66
 R_V2_BASE = 0x67    # fixed per-call val2 base: (d8+0x100 if d8>=0x100 else d8) - (d7 & 0xFF00)
+R_V2_LO_CLAMP = 0x68  # 0xFF80 if d8 < 0 else 0x0000
 R_SCALE = 0x69
 R_X_ADDR = 0x6A
 R_VAL1 = 0x6B
@@ -802,19 +803,17 @@ def build_program() -> list[int]:
     # OP13: stream analytical reciprocal table 0x4000 // k (k=0..255)
     # =======================================================================
     a.label("cmd_13")
-    st_imm(T0, 0)
-    st_imm(T1, 256)
+    a.ld(DST_B, 256)
+    a.ld(DST_TR, 0)
     a.label("c13_lp")
-    ld_a(T0)
-    a.op(src=SRC_A, dst=DST_RP)
+    a.op(src=SRC_TR, dst=DST_RP)
+    a.op(src=SRC_TR, dst=DST_A)
     a.op(alu=ALU_INC, acc=ACC_A)
-    st_a(T0)
-    a.op(src=SRC_ROM, dst=DST_B)
-    send_inline(SRC_B)
-    ld_a(T1)
-    a.op(alu=ALU_DEC, acc=ACC_A)
-    st_a(T1)
-    a.jcond(COND_ZA, 0, "c13_lp")
+    a.op(src=SRC_A, dst=DST_TR)
+    a.op(src=SRC_ROM, dst=DST_DR, alu=ALU_DEC, acc=ACC_B)
+    lbl = uid("c13w")
+    a.label(lbl); a.jcond(COND_RQM, 1, lbl)
+    a.jcond(COND_ZB, 0, "c13_lp")
     a.jp("done_ffff")
 
     # =======================================================================
@@ -1215,10 +1214,11 @@ def build_program() -> list[int]:
     st_a(R_CNT)
     send_inline(SRC_A)
 
-    # IMPORTANT: TG3000 skips shading AND triplets when cnt == 0!
+    # IMPORTANT: TG3000 skips shading AND triplets when cnt == 0,
+    # but real dsp4.rom still updates R_VAL2 (and R_VAL1/R_PREV_P when out3 == prev_y).
     ld_a(R_CNT)
     test_a()
-    a.jcond(COND_ZA, 1, "rd_next_seg")
+    a.jcond(COND_ZA, 1, "rd_cnt0_upd")
 
     # Optional 4-pair RGB555 fog lerp (OP0F / OP10 when e6 >= 0)
     # Tight 24-cycle w1 -> shaded loop (budget 27.6 cyc at 03:d067..d06e)
@@ -1289,15 +1289,8 @@ def build_program() -> list[int]:
     sub_mem(R_PREV_P)
     add_mem(R_CUR_P)
     st_a(T4)                            # t_val1
-    # t_val2: if d8 < 0 -> pin to 0xFF80; else R_V2_BASE + out1
-    ld_a(R_D8); test_a()
-    a.jcond(COND_SA0, 0, "rd_tv2_pos")
-    a.ld(DST_A, 0xFF80)
-    a.jp("rd_tv2_set")
-    a.label("rd_tv2_pos")
-    ld_a(R_V2_BASE)
-    add_mem(R_OUT1)
-    a.label("rd_tv2_set")
+    # t_val2: if d8 < 0 -> 0xFF80; else if v2_pin -> 0x0380; else R_V2_BASE + out1
+    a.call("sub_calc_tv2")
     st_a(T5)                            # t_val2
     # Compact 2-iteration DDA setup for V1 (T4, R_VAL1, R_V1_SLO) and V2 (T5, R_VAL2, R_V2_SLO)
     st_imm(T6, 0)
@@ -1339,65 +1332,72 @@ def build_program() -> list[int]:
     a.jcond(COND_ZA, 0, "rd_clip_lp")
     a.label("rd_clip_done")
 
-    # Tight unpolled emit loop:
-    #   X -> val1: 4 cyc (budget 12.0)
-    #   val1 -> val2: <= 18 cyc (budget 24.8)
-    #   val2 -> next X: <= 29 cyc (budget 36.0)
-    a.label("rd_emit_lp")
+    # Tight unpolled emit loop (FastROM 05:B732..B742 budgets: X->v1 <= 6, v1->v2 <= 18.4, v2->X <= 29.0):
+    #   X -> val1: 4 cyc
+    #   val1 -> val2: 7..9 cyc
+    #   val2 -> next X: 23 cyc
+    st_imm(T6, 0x0380)                  # upper val2 clamp constant
+    st_imm(R_OUT1, 4)                   # stride 4, consecutive after R_CNT (0x6E)
     ld_a(R_X_ADDR)
-    a.op(src=SRC_A, dst=DST_DR)         # emit X
+    a.op(src=SRC_A, dst=DST_TRB)
+    a.op(src=SRC_TRB, dst=DST_DR)       # emit first X
     a.label("rd_em_wx")
     a.jcond(COND_RQM, 1, "rd_em_wx")
     ld_a(R_V1_HI)
-    a.op(src=SRC_A, dst=DST_DR)         # emit val1 (4 cyc from X!)
+    a.op(src=SRC_A, dst=DST_DR)         # emit val1 (4 cyc from X)
     a.label("rd_em_w1")
     a.jcond(COND_RQM, 1, "rd_em_w1")
-    # val2 = 0xFF80 if d8<0 else (0x0380 if v2_pin else clamp(v2_hi, 0, 0x0380))
-    ld_a(R_D8); test_a()
-    a.jcond(COND_SA0, 0, "rd_v2_np")
-    a.ld(DST_TR, 0xFF80)
-    a.jp("rd_v2_emit")
-    a.label("rd_v2_np")
-    ld_a(R_V2_PIN)
-    test_a()
-    a.jcond(COND_ZA, 0, "rd_v2_pin")
-    ld_a(R_V2_HI)
-    test_a()
-    a.jcond(COND_SA0, 0, "rd_v2_pos")
-    a.ld(DST_A, 0)
-    a.label("rd_v2_pos")
-    a.op(src=SRC_A, dst=DST_TR)
-    sub_imm_a(0x0380)
-    a.jcond(COND_SA0, 1, "rd_v2_emit")
-    a.label("rd_v2_pin")
-    a.ld(DST_TR, 0x0380)
-    a.label("rd_v2_emit")
-    a.op(src=SRC_TR, dst=DST_DR)        # emit val2 (<= 18 cyc from val1!)
+    dp(R_V2_HI)
+    a.op(src=SRC_RAM, dst=DST_A)
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_IDB, src=SRC_A)
+    a.jcond(COND_SA0, 1, "rdf_v2_lo")
+    dp(T6)                              # DP = 0x0380
+    a.op(src=SRC_A, dst=DST_TR, alu=ALU_SUB, acc=ACC_A, p=P_RAM)
+    a.jcond(COND_SA0, 1, "rdf_v2_tr")
+    a.op(src=SRC_RAM, dst=DST_DR)       # emit 0x0380 (9 cyc)
+    a.jp("rd_em_w2")
+    a.label("rdf_v2_lo")
+    dp(R_V2_LO_CLAMP)                   # 0x0000 (d8>=0) or 0xFF80 (d8<0)
+    a.op(src=SRC_RAM, dst=DST_DR)       # emit lo clamp (7 cyc)
+    a.jp("rd_em_w2")
+    a.label("rdf_v2_tr")
+    a.op(src=SRC_TR, dst=DST_DR)        # emit unclamped v2 (9 cyc)
     a.label("rd_em_w2")
     a.jcond(COND_RQM, 1, "rd_em_w2")
-    # Gap 3: dec cnt first so on the final triplet we arm RQM=1 for rd_next_seg at cyc 6!
-    dp(R_CNT)
+    dp(R_CNT)                           # DP = 0x6E
     a.op(src=SRC_RAM, dst=DST_A)
     a.op(alu=ALU_DEC, acc=ACC_A)
-    a.op(src=SRC_A, dst=DST_RAM)
+    a.op(src=SRC_A, dst=DST_RAM, dpl=DPL_INC)  # DP = R_OUT1 (0x6F = 4)
     a.jcond(COND_ZA, 1, "rd_last_done")
+    a.op(src=SRC_TRB, dst=DST_A)
+    a.op(alu=ALU_SUB, acc=ACC_A, p=P_RAM)      # A = X_addr - 4
+    a.op(src=SRC_A, dst=DST_TRB)
     dda_advance(R_V1_SLO)
     dda_advance(R_V2_SLO)
-    ld_a(R_X_ADDR)
-    sub_imm_a(4)
-    st_a(R_X_ADDR)
-    a.jp("rd_emit_lp")
+    a.op(src=SRC_TRB, dst=DST_DR)       # emit next X (23 cyc)
+    a.jp("rd_em_wx")
+
     # Update segment state while RQM=1 is already armed for 0x8000 / 0x8001 / scale
     a.label("rd_last_done")
     a.op(src=SRC_DR, dst=DST_NON)       # arm RQM=1 at cyc 6 (budget 24)!
-    ld_a(R_X_ADDR)
-    sub_imm_a(4)
+    a.op(src=SRC_TRB, dst=DST_A)
+    a.op(alu=ALU_SUB, acc=ACC_A, p=P_RAM)      # DP is already R_OUT1 (4)
     st_a(R_X_ADDR)
     mov(R_VAL1, T4)
     mov(R_VAL2, T5)
     mov(R_PREV_P, R_CUR_P)
     mov(R_PREV_Y, T7)                   # precomputed: d[3] if clipped, else out3
     a.jp("rd_ns_w")
+
+    # cnt == 0 state update (matches real dsp4.rom)
+    a.label("rd_cnt0_upd")
+    a.call("sub_calc_tv2")
+    st_a(R_VAL2)
+    ld_a(R_OUT3); sub_mem(R_PREV_Y)
+    a.jcond(COND_ZA, 0, "rd_next_seg")
+    mul_m_ab(R_D10, R_SCALE, R_CUR_P)
+    ld_a(R_VAL1); sub_mem(R_PREV_P); add_mem(R_CUR_P); st_a(R_VAL1)
+    mov(R_PREV_P, R_CUR_P)
 
     # Next segment command / continuation (SRC_DRNF so 0x8000 never echoes; re-arm at cyc 6 << 12)
     a.label("rd_next_seg")
@@ -1625,21 +1625,30 @@ def build_program() -> list[int]:
     test_a()
     a.jcond(COND_SA0, 0, "srci_v2pos")
     st_imm(R_VAL2, 0xFF80)
+    st_imm(R_V2_LO_CLAMP, 0xFF80)
     a.jp("srci_e6")
     a.label("srci_v2pos")
-    a.op(alu=ALU_SHL1, acc=ACC_A)
-    and_imm_a(0xFFFE)
-    st_a(R_VAL2)
-    ld_a(R_D + 7); and_imm_a(0xFF00); st_a(T0)
+    st_imm(R_V2_LO_CLAMP, 0x0000)
+    ld_a(R_V2_PIN); test_a()
+    a.jcond(COND_ZA, 1, "srci_v2np")
+    st_imm(R_VAL2, 0x0380)
+    a.jp("srci_e6")
+    a.label("srci_v2np")
     ld_a(R_D8)
+    a.op(src=SRC_A, dst=DST_TR)         # TR = d8
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_RAM)  # DP is already R_D8 -> A = 2 * d8
+    st_a(R_VAL2)
+    ld_a(R_D + 7); and_imm_a(0xFF00)
+    a.op(src=SRC_A, dst=DST_TRB)        # TRB = d7 & 0xFF00
+    a.op(src=SRC_TR, dst=DST_A)
     sub_imm_a(0x0100)
     a.jcond(COND_SA0, 1, "srci_v2bs")
-    ld_a(R_D8); add_imm_a(0x0100)
+    a.op(src=SRC_TR, dst=DST_A); add_imm_a(0x0100)
     a.jp("srci_v2bsub")
     a.label("srci_v2bs")
-    ld_a(R_D8)
+    a.op(src=SRC_TR, dst=DST_A)
     a.label("srci_v2bsub")
-    sub_mem(T0)
+    a.op(alu=ALU_SUB, acc=ACC_A, p=P_IDB, src=SRC_TRB)
     st_a(R_V2_BASE)
     # Init OP0F/OP10 shading table here (deferred until after out3 is consumed!)
     a.label("srci_e6")
@@ -1680,26 +1689,24 @@ def build_program() -> list[int]:
     st_b(T0)
     ld_a(R_SPR_IDX)
     and_imm_a(0x7F)
-    st_a(T1)
+    a.op(src=SRC_A, dst=DST_TR)
     a.op(alu=ALU_SHR1, acc=ACC_A)
     a.op(alu=ALU_SHR1, acc=ACC_A)
     a.op(alu=ALU_SHR1, acc=ACC_A)
     add_imm_a(R_OAM_HI)
     st_a(T2)
-    ld_a(T1)
+    a.op(src=SRC_TR, dst=DST_A)
     and_imm_a(7)
-    st_a(T1)
-    test_a()
     a.jcond(COND_ZA, 1, "soe_sh_done")
-    a.label("soe_sh_lp")
+    a.op(src=SRC_A, dst=DST_B)
+    a.ld(DST_TRB, 0xFFFC)
     ld_a(T0)
+    a.label("soe_sh_lp")
     a.op(alu=ALU_SHL2, acc=ACC_A)
-    and_imm_a(0xFFFC)
+    a.op(alu=ALU_AND, acc=ACC_A, p=P_IDB, src=SRC_TRB)
+    a.op(alu=ALU_DEC, acc=ACC_B)
+    a.jcond(COND_ZB, 0, "soe_sh_lp")
     st_a(T0)
-    ld_a(T1)
-    a.op(alu=ALU_DEC, acc=ACC_A)
-    st_a(T1)
-    a.jcond(COND_ZA, 0, "soe_sh_lp")
     a.label("soe_sh_done")
     ld_b(T0)
     ld_a(T2)
@@ -1737,8 +1744,7 @@ def build_program() -> list[int]:
     a.ret()
     a.label("sdda_mul")
     ld_a(T0)
-    a.op(alu=ALU_SHL1, acc=ACC_A)
-    and_imm_a(0xFFFE)
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_RAM)  # DP is already T0 -> A = 2 * T0
     a.op(src=SRC_A, dst=DST_K)
     ld_a(T2)
     a.op(src=SRC_A, dst=DST_L)
@@ -1787,15 +1793,15 @@ def build_program() -> list[int]:
     # Compute TL/TR before N == 0 early exit so L1/R1 (or L2/R2) still update when N == 0
     # TL = INIT[16+off] + mul_m(LP[0], LP[5+off]) - LP[3]
     # TR = INIT[17+off] + mul_m(LP[0], LP[6+off]) - LP[3]
+    ld_a(R8_LP + 0); a.op(src=SRC_A, dst=DST_K)
     st_imm(T3, 0)
     a.label("s8b_tlr_lp")
-    ld_a(R8_LP + 0); a.op(src=SRC_A, dst=DST_K)
-    ld_a(T2); add_mem(T3); add_imm_a(R8_LP + 5); a.op(src=SRC_A, dst=DST_DP)
+    ld_a(T2); add_mem(T3); a.op(src=SRC_A, dst=DST_TR)
+    add_imm_a(R8_LP + 5); a.op(src=SRC_A, dst=DST_DP)
     a.op(src=SRC_RAM, dst=DST_L)
-    ld_a(T2); add_mem(T3); add_imm_a(R8_INIT + 16); a.op(src=SRC_A, dst=DST_DP)
+    a.op(src=SRC_TR, dst=DST_A); add_imm_a(R8_INIT + 16); a.op(src=SRC_A, dst=DST_DP)
     a.op(src=SRC_RAM, dst=DST_A)
-    a.ld(DST_B, 0); a.op(alu=ALU_OR, acc=ACC_B, p=P_M)
-    a.op(alu=ALU_ADD, acc=ACC_A, p=P_IDB, src=SRC_B)
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M)
     sub_mem(R8_LP + 3)
     ld_b(T3); a.op(alu=ALU_OR, acc=ACC_B, p=P_IDB, src=SRC_B)
     a.jcond(COND_ZB, 0, "s8b_st_tr")
@@ -1807,15 +1813,17 @@ def build_program() -> list[int]:
     ld_a(R8_N); test_a(); a.jcond(COND_ZA, 0, "s8b_go")
     send_imm(0x0000)                    # N == 0: emit immediately, still save L/R
     a.jp("s8b_sv_lr")
+    # Copy INIT[4+off..5+off] -> (LO_L, LO_R), INIT[0+off..1+off] -> (HI_L, HI_R), L1+off -> (LH, RH)
     a.label("s8b_go")
-    # Load consecutive (LO_L, LO_R), (HI_L, HI_R), (LH, RH) using batch offset T2 (0 or 2)
     def rd_pair(src_base: int, dst_lo: int, dst_hi: int):
-        ld_a(T2); add_imm_a(src_base); a.op(src=SRC_A, dst=DST_DP)
-        a.op(src=SRC_RAM, dst=DST_TR, dpl=DPL_INC)
+        a.ld(DST_A, src_base); a.op(alu=ALU_ADD, acc=ACC_A, p=P_IDB, src=SRC_TR)
+        a.op(src=SRC_A, dst=DST_DP)
+        a.op(src=SRC_RAM, dst=DST_TRB, dpl=DPL_INC)
         a.op(src=SRC_RAM, dst=DST_B)
-        dp(dst_lo); a.op(src=SRC_TR, dst=DST_RAM)
+        dp(dst_lo); a.op(src=SRC_TRB, dst=DST_RAM)
         dp(dst_hi); a.op(src=SRC_B, dst=DST_RAM)
 
+    ld_a(T2); a.op(src=SRC_A, dst=DST_TR)
     rd_pair(R8_INIT + 4, R8_LO_L, R8_LO_R)
     rd_pair(R8_INIT + 0, R8_HI_L, R8_HI_R)
     rd_pair(R8_L1, R8_LH, R8_RH)
@@ -1880,9 +1888,11 @@ def build_program() -> list[int]:
     # Emit R8_N RIGHT before s8b_lp_u8 so b1_0_a/b2_0_a is ready in ~24 cyc << 33.3!
     ld_a(R8_N)
     send_inline(SRC_A)
-    # Fast [0, 0xFF] loop:
-    #   Gap 1 (addr -> packed_lr): <= 13 cyc (FastROM budget 17.7)
-    #   Gap 2 (packed_lr -> addr): <= 29 cyc (FastROM budget 31.8)
+    ld_a(R8_CADDR)
+    a.op(src=SRC_A, dst=DST_TRB)        # keep CADDR in TRB across fast loop
+    # Fast [0, 0xFF] loop (overlaps addr decrement, R range test, and IDX dec with RQM=1):
+    #   Gap 1 (addr -> packed_lr): <= 7 cyc post-RQM=0 (FastROM budget 12.7)
+    #   Gap 2 (packed_lr -> addr): <= 23 cyc post-RQM=0 (FastROM budget 29.0)
     a.label("s8b_lp_u8")
     dda_advance(R8_LSL)                 # ends with B = new_LH
     dp(T7)                              # DP = 0xFF00
@@ -1897,17 +1907,18 @@ def build_program() -> list[int]:
     a.label("s8u_lok")
     a.op(src=SRC_B, dst=DST_TR)         # TR = clamped L
     dda_advance(R8_RSL)                 # ends with B = new_RH
-    a.op(src=SRC_B, dst=DST_TRB)        # TRB = new_RH
-    ld_a(R8_CADDR)
-    a.op(src=SRC_A, dst=DST_DR)         # emit addr
-    sub_imm_a(4); st_a(R8_CADDR)
-    a.label("s8u_wa")
-    a.jcond(COND_RQM, 1, "s8u_wa")
-    # Gap 1: clamp R (from TRB) + pack + emit
-    dp(T7)
+    a.op(src=SRC_TRB, dst=DST_DR)       # emit addr
+    # Overlap TRB -= 4 (using K, preserving B/TR) and R range test with RQM=1
     a.op(src=SRC_TRB, dst=DST_A)
-    a.op(src=SRC_TRB, dst=DST_B)
+    a.ld(DST_K, 4)
+    a.op(alu=ALU_SUB, acc=ACC_A, p=P_IDB, src=SRC_K)
+    a.op(src=SRC_A, dst=DST_TRB)
+    dp(T7)
+    a.op(src=SRC_B, dst=DST_A)
     a.op(alu=ALU_AND, acc=ACC_A, p=P_RAM)
+    a.label("s8u_wa")
+    a.jcond(COND_RQM, 1, "s8u_wa")      # preserves ZA/SA0/B/TR
+    # Gap 1: clamp B (R) using pre-computed ZA/SA0 + pack + emit (<= 7 cyc)
     a.jcond(COND_ZA, 1, "s8u_rok")
     a.jcond(COND_SA0, 1, "s8u_r0")
     a.ld(DST_B, 0x00FF)
@@ -1918,13 +1929,15 @@ def build_program() -> list[int]:
     a.op(alu=ALU_XCHG, acc=ACC_B)
     a.op(alu=ALU_OR, acc=ACC_B, p=P_IDB, src=SRC_TR)
     a.op(src=SRC_B, dst=DST_DR)         # emit (r<<8)|l
-    a.label("s8u_wd")
-    a.jcond(COND_RQM, 1, "s8u_wd")
+    # Overlap R8_IDX decrement with RQM=1
     dp(R8_IDX)
     a.op(src=SRC_RAM, dst=DST_A)
     a.op(alu=ALU_DEC, acc=ACC_A)
     a.op(src=SRC_A, dst=DST_RAM)
+    a.label("s8u_wd")
+    a.jcond(COND_RQM, 1, "s8u_wd")      # preserves ZA
     a.jcond(COND_ZA, 0, "s8b_lp_u8")
+    a.op(src=SRC_TRB, dst=DST_A); st_a(R8_CADDR)
     a.jp("s8b_last")
 
     # General arbitrary [lo, hi] fallback loop
@@ -1980,6 +1993,18 @@ def build_program() -> list[int]:
     a.label("s8b_sv_do")
     a.op(src=SRC_TR, dst=DST_RAM, dpl=DPL_INC); a.op(src=SRC_TRB, dst=DST_RAM)
     a.ret()
+
+    a.label("sub_calc_tv2")
+    # Out: A = 0xFF80 if d8 < 0 else (0x0380 if v2_pin else R_V2_BASE + out1)
+    ld_a(R_D8); test_a()
+    a.jcond(COND_SA0, 0, "ctv2_p")
+    a.ld(DST_A, 0xFF80); a.ret()
+    a.label("ctv2_p")
+    ld_a(R_V2_PIN); test_a()
+    a.jcond(COND_ZA, 1, "ctv2_b")
+    a.ld(DST_A, 0x0380); a.ret()
+    a.label("ctv2_b")
+    ld_a(R_V2_BASE); add_mem(R_OUT1); a.ret()
 
     return a.finalize()
 
