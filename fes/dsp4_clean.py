@@ -27,7 +27,7 @@ Implemented commands (16-bit DR dispatch, VER="011", DRC=0):
   - 0x000E: Select 2P sprite mode (16 sprites per 8-scanline band)
   - 0x000F: Road projection + RGB555 4-pair fog lerp + 0x8001 split branch
   - 0x0010: Secondary road projection + RGB555 4-pair fog lerp
-  - 0x0011: 4-nibble distance/bin packer (* 0x02A8 >> 15 & 0xF)
+  - 0x0011: 4-nibble distance/bin packer (* 0x02AA >> 15 & 0xF)
   - 0x0013: Stream analytical reciprocal table (0x4000 // k)
 
 Clean-room provenance and licences:
@@ -337,6 +337,8 @@ R_0A_B = 0xE9
 R_0A_C = 0xEA
 R_0A_SH = 0xEB
 R_11_ACC = 0xEC
+R_C_7FFF = 0xED     # constant 0x7FFF (consecutive with R_C_8000 for DPL_INC)
+R_C_8000 = 0xEE     # constant 0x8000
 
 
 def build_program() -> list[int]:
@@ -546,25 +548,27 @@ def build_program() -> list[int]:
     a.ld(DST_SR, 0x0000)          # DRC=0 (16-bit), USF=0
     st_imm(R_MULTI, 0)
     st_imm(R_SPR_IDX, 0)
+    st_imm(R_C_7FFF, 0x7FFF)
+    st_imm(R_C_8000, 0x8000)
     a.call("sub_clear_oam")
     # Signal ready with DR=0xFFFF (TG3000 checks this 256 times at boot)
-    a.ld(DST_DR, 0xFFFF)
-    a.jp("dispatch")
+    a.jp("done_ffff")
 
     a.label("done_ffff")
     a.ld(DST_DR, 0xFFFF)          # set RQM=1 with DR=0xFFFF; dispatch waits RQM==0
+    a.ld(DST_A, 0x0013)           # preload max opcode while waiting for host
 
     a.label("dispatch")
     a.jcond(COND_RQM, 1, "dispatch")
     a.op(src=SRC_DRNF, dst=DST_B) # B = opcode, RQM=0
-    a.ld(DST_A, 0x0013)
+    a.op(alu=ALU_OR, acc=ACC_B, p=P_IDB, src=SRC_B)
+    a.jcond(COND_ZB, 1, "cmd_00") # fast-path OP00 (cyc 4 << 10.6 budget)
     a.op(alu=ALU_SUB, acc=ACC_A, p=P_IDB, src=SRC_B)  # CA=1 iff unsigned B > 0x0013
     a.jcond(COND_CA, 1, "done_ffff")
     a.ld(DST_A, 0)                # patched below with label("jtab")
     a._jtab_ld_idx = len(a.words) - 1
     a.op(alu=ALU_ADD, acc=ACC_A, p=P_IDB, src=SRC_B)
     a.op(src=SRC_A, dst=DST_SO)
-    a.op(alu=ALU_NOP)             # settle SO
     a.words.append(encode_jp(0))  # JP SO (OP_BRCH = 0)
     a.label("jtab")
     a.words[a._jtab_ld_idx] = encode_ld(DST_A, a.labels["jtab"])
@@ -579,46 +583,42 @@ def build_program() -> list[int]:
 
     # =======================================================================
     # OP00: signed 16x16 multiply -> (lo16, hi16), no trailing 0xFFFF
-    #   a -> b: 3 cyc (budget 12.0), b -> lo16: 11 cyc (budget 16.3),
-    #   lo16 -> hi16: 6 cyc normal / 11 cyc 0x8000*0x8000 (budget 12.0)
+    #   cmd -> a: 4 cyc (budget 10.6), a -> b: 1 cyc,
+    #   b -> lo16: 8/9 cyc (budget 10.6), lo16 -> hi16: 2 cyc (budget 6.4)
     # =======================================================================
     a.label("cmd_00")
     a.op(src=SRC_DR, dst=DST_NON)          # RQM=1 for a
+    dp(R_C_7FFF)
     a.label("c00_wa")
     a.jcond(COND_RQM, 1, "c00_wa")
     a.op(src=SRC_DR, dst=DST_K)            # K = a, RQM=1 for b
+    a.ld(DST_B, 0)
+    a.ld(DST_A, 0)
     a.label("c00_wb")
     a.jcond(COND_RQM, 1, "c00_wb")
-    a.op(src=SRC_DRNF, dst=DST_L)          # L = b, RQM=0
+    a.op(src=SRC_DRNF, dst=DST_L)          # 1: L = b, RQM=0
     # lo16 = ((M & 1) << 15) | ((N >> 1) & 0x7FFF); hi16 = s16(M) >> 1
-    a.ld(DST_B, 0)
-    a.op(alu=ALU_OR, acc=ACC_B, p=P_N)
-    a.op(alu=ALU_SHR1, acc=ACC_B)
-    a.ld(DST_A, 0x7FFF)
-    a.op(alu=ALU_AND, acc=ACC_B, p=P_IDB, src=SRC_A)
-    a.ld(DST_A, 0)
-    a.op(alu=ALU_OR, acc=ACC_A, p=P_M)
-    a.op(alu=ALU_SHR1, acc=ACC_A)          # CA = M[0], A = hi16
-    a.op(src=SRC_A, dst=DST_TR)            # TR = hi16
-    a.jcond(COND_CA, 0, "c00_noc")
-    a.ld(DST_A, 0x8000)
-    a.op(alu=ALU_OR, acc=ACC_B, p=P_IDB, src=SRC_A)
+    a.op(alu=ALU_OR, acc=ACC_B, p=P_N)     # 2: B = N
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_M)     # 3: A = M
+    a.op(alu=ALU_SHR1, acc=ACC_B)          # 4: B = N >> 1
+    a.op(alu=ALU_AND, acc=ACC_B, p=P_RAM)  # 5: B = (N >> 1) & 0x7FFF (DP = R_C_7FFF)
+    a.op(alu=ALU_SHR1, acc=ACC_A, dpl=DPL_INC)  # 6: CA = M[0], A = hi16, DP = R_C_8000
+    a.jcond(COND_CA, 0, "c00_noc")         # 7
+    a.op(alu=ALU_OR, acc=ACC_B, p=P_RAM)   # 8: B |= 0x8000
     a.label("c00_noc")
     # For 0x8000*0x8000: N=0, M=0x8000 -> lo16 is already 0x0000; only hi16 (0xC000) becomes 0x0000.
-    a.op(src=SRC_B, dst=DST_DR)            # emit lo16
-    a.ld(DST_B, 0x8000)                    # preload 0x8000 while host reads lo16
+    a.op(src=SRC_B, dst=DST_DR)            # 8 (M[0]=0) / 9 (M[0]=1): emit lo16
+    # Precompute final hi16 -> TR while host consumes/discards lo16 (lo16->hi16 = 2 cyc!)
+    a.op(src=SRC_A, dst=DST_TR)
+    a.op(src=SRC_K, dst=DST_A)
+    a.op(alu=ALU_XOR, acc=ACC_A, p=P_RAM)  # DP is still R_C_8000
+    a.jcond(COND_ZA, 0, "c00_wlo")
+    a.op(src=SRC_L, dst=DST_A)
+    a.op(alu=ALU_XOR, acc=ACC_A, p=P_RAM)
+    a.jcond(COND_ZA, 0, "c00_wlo")
+    a.ld(DST_TR, 0x0000)
     a.label("c00_wlo")
     a.jcond(COND_RQM, 1, "c00_wlo")
-    # Fast check: 0x8000*0x8000 iff K == L == 0x8000 (then TR is guaranteed 0xC000)
-    a.op(src=SRC_K, dst=DST_A)
-    a.op(alu=ALU_XOR, acc=ACC_A, p=P_IDB, src=SRC_L)
-    a.jcond(COND_ZA, 0, "c00_hi")
-    a.op(src=SRC_K, dst=DST_A)
-    a.op(alu=ALU_XOR, acc=ACC_A, p=P_IDB, src=SRC_B)
-    a.jcond(COND_ZA, 0, "c00_hi")
-    a.ld(DST_DR, 0x0000)
-    a.jp("c00_whi")
-    a.label("c00_hi")
     a.op(src=SRC_TR, dst=DST_DR)
     a.label("c00_whi")
     a.jcond(COND_RQM, 1, "c00_whi")
@@ -704,7 +704,7 @@ def build_program() -> list[int]:
     # =======================================================================
     # OP0A: 4-lane signed-nibble linear interpolation * 48 (unrolled fast path)
     #   Uses multiplier identity: (s16(x & 0xF000) * 0x0180) >> 15 == s4(x>>12) * 48
-    #   c -> out0: ~16 cyc (budget 33), out -> out: ~20 cyc (budget 28)
+    #   c -> out0: ~16 cyc (budget 33), out -> out: <= 15 cyc (budget 22.6)
     # =======================================================================
     a.label("cmd_0A")
     st_imm(T0, 0xF000)
@@ -713,14 +713,11 @@ def build_program() -> list[int]:
     wait_in_inline(DST_TRB, set_rqm=True)  # TRB = c
     dp(T0)                                 # DP = 0xF000
     for lane in range(4):
-        a.ld(DST_L, 0x0180)
-        a.op(src=SRC_TR, dst=DST_A)
-        if lane > 0:
-            a.op(alu=ALU_SHL4, acc=ACC_A)
-            a.op(src=SRC_A, dst=DST_TR, alu=ALU_AND, acc=ACC_A, p=P_RAM)
-        else:
+        if lane == 0:
+            a.ld(DST_L, 0x0180)
+            a.op(src=SRC_TR, dst=DST_A)
             a.op(alu=ALU_AND, acc=ACC_A, p=P_RAM)
-        a.op(src=SRC_A, dst=DST_K)         # K = (b << 4*lane) & 0xF000
+            a.op(src=SRC_A, dst=DST_K)     # K = b & 0xF000
         a.op(src=SRC_TRB, dst=DST_A)
         a.ld(DST_B, 0)
         a.op(alu=ALU_OR, acc=ACC_B, p=P_M) # B = p
@@ -739,37 +736,45 @@ def build_program() -> list[int]:
         dp(T0)                             # DP = 0xF000 (ready for next lane)
         a.op(alu=ALU_ADD, acc=ACC_B, p=P_M)  # B = p + M
         a.op(src=SRC_B, dst=DST_DR)        # emit out
+        if lane < 3:
+            # Hoist next lane's K=b_nibble computation while host reads out
+            a.ld(DST_L, 0x0180)
+            a.op(src=SRC_TR, dst=DST_A)
+            a.op(alu=ALU_SHL4, acc=ACC_A)
+            a.op(src=SRC_A, dst=DST_TR, alu=ALU_AND, acc=ACC_A, p=P_RAM)
+            a.op(src=SRC_A, dst=DST_K)
         lbl = uid("c0aw")
         a.label(lbl)
         a.jcond(COND_RQM, 1, lbl)
     a.jp("done_ffff")
 
     # =======================================================================
-    # OP11: 4-nibble packer ((s16(v) * 0x02A8) >> 15) & 0xF
+    # OP11: 4-nibble packer ((s16(v) * 0x02AA) >> 15) & 0xF (unrolled, early RQM)
+    #   cmd -> w0: 11 cyc, w[i] -> w[i+1]: 1 cyc (budget 22.6 at 01:e728)
     # =======================================================================
     a.label("cmd_11")
-    st_imm(R_11_ACC, 0)
-    st_imm(T0, 4)
-    a.label("c11_lp")
-    wait_in(DST_K)
-    a.ld(DST_L, 0x02A8)
-    a.ld(DST_B, 0)
-    a.op(alu=ALU_OR, acc=ACC_B, p=P_M)
-    a.ld(DST_A, 0x000F)
-    a.op(alu=ALU_AND, acc=ACC_B, p=P_IDB, src=SRC_A)
-    st_b(T1)
-    ld_a(R_11_ACC)
-    a.op(alu=ALU_SHL4, acc=ACC_A)
-    and_imm_a(0xFFF0)
-    ld_b(T1)
-    a.op(alu=ALU_OR, acc=ACC_A, p=P_IDB, src=SRC_B)
-    st_a(R_11_ACC)
-    ld_a(T0)
-    a.op(alu=ALU_DEC, acc=ACC_A)
-    st_a(T0)
-    a.jcond(COND_ZA, 0, "c11_lp")
-    ld_a(R_11_ACC)
-    send_out_src(SRC_A)
+    a.op(src=SRC_DR, dst=DST_NON)          # arm RQM=1 for w0 at cyc 11
+    a.ld(DST_L, 0x02AA)
+    st_imm(T0, 0x000F)
+    st_imm(T1, 0xFFF0)
+    a.ld(DST_A, 0)
+    for idx in range(4):
+        lbl = uid("c11w")
+        a.label(lbl)
+        a.jcond(COND_RQM, 1, lbl)
+        a.op(src=(SRC_DR if idx < 3 else SRC_DRNF), dst=DST_K)
+        if idx > 0:
+            a.op(alu=ALU_SHL4, acc=ACC_A)
+            dp(T1)
+            a.op(alu=ALU_AND, acc=ACC_A, p=P_RAM)
+        a.ld(DST_B, 0)
+        a.op(alu=ALU_OR, acc=ACC_B, p=P_M)
+        dp(T0)
+        a.op(alu=ALU_AND, acc=ACC_B, p=P_RAM)
+        a.op(alu=ALU_OR, acc=ACC_A, p=P_IDB, src=SRC_B)
+    a.op(src=SRC_A, dst=DST_DR)
+    a.label("c11_wo")
+    a.jcond(COND_RQM, 1, "c11_wo")
     a.jp("done_ffff")
 
     # =======================================================================
@@ -832,13 +837,14 @@ def build_program() -> list[int]:
         else:
             a.op(src=SRC_DR, dst=DST_A)
             st_a(dst_mem)
-    # Fast w8 -> ret_2a (5 cyc, budget 12.0); RQM=1 already armed by w7!
+    dp(R_9_W6)
+    # Fast w8 -> ret_2a (3 cyc, budget 6.4 at 02:cb89); RQM=1 already armed by w7!
     a.label("c09_w8")
     a.jcond(COND_RQM, 1, "c09_w8")
     a.op(src=SRC_DRNF, dst=DST_A)
-    sub_mem(R_9_W6)
+    a.op(alu=ALU_SUB, acc=ACC_A, p=P_RAM)
+    a.op(src=SRC_A, dst=DST_DR)          # emit ret_2a (3 cyc)
     a.op(src=SRC_A, dst=DST_TR)          # TR = ret_2a
-    a.op(src=SRC_TR, dst=DST_DR)         # emit ret_2a
     a.label("c09_wr2a")
     a.jcond(COND_RQM, 1, "c09_wr2a")
     # Arm RQM=1 for w9 FIRST, then compute dx while RQM=1 is armed
@@ -1103,31 +1109,29 @@ def build_program() -> list[int]:
     dp(R_SH_BASE)                       # DP = R_MASK_R (0x40)
     a.label("rd_sh_w1")
     a.jcond(COND_RQM, 1, "rd_sh_w1")
-    # ---- Critical 24-cycle path: w1 -> shaded ----
+    # ---- Critical 22-cycle path: w1 -> shaded (budget 24.8 at 03:d067 / 05:b6ce) ----
     a.op(src=SRC_DRNF, dst=DST_A)                                       # 1: A = w1, RQM=0
     a.op(src=SRC_A, dst=DST_TR, alu=ALU_AND, acc=ACC_A, p=P_RAM, dpl=DPL_INC)  # 2: TR=w1, A=w1_r, DP=E6_R
     a.op(alu=ALU_SUB, acc=ACC_A, p=P_RAM)                               # 3: A = w1_r - e6_r
     a.op(src=SRC_A, dst=DST_L)                                          # 4: L = diff_r
-    a.op(src=SRC_RAM, dst=DST_A, dpl=DPL_INC)                           # 5: A = e6_r, DP = MASK_G
-    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M)                                 # 6: A = out_r
-    a.op(src=SRC_A, dst=DST_B)                                          # 7: B = out_r
-    a.op(src=SRC_TR, dst=DST_A)                                         # 8: A = w1
-    a.op(alu=ALU_AND, acc=ACC_A, p=P_RAM, dpl=DPL_INC)                  # 9: A = w1_g, DP = E6_G
-    a.op(alu=ALU_SUB, acc=ACC_A, p=P_RAM)                               # 10: A = w1_g - e6_g
-    a.op(src=SRC_A, dst=DST_L)                                          # 11: L = diff_g
-    a.op(src=SRC_RAM, dst=DST_A, dpl=DPL_DEC)                           # 12: A = e6_g, DP = MASK_G
-    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M)                                 # 13: A = e6_g + M
-    a.op(alu=ALU_AND, acc=ACC_A, p=P_RAM, dpl=DPL_INC)                  # 14: A = out_g, DP = E6_G
-    a.op(alu=ALU_OR, acc=ACC_B, p=P_IDB, src=SRC_A, dpl=DPL_INC)        # 15: B = out_r|out_g, DP = MASK_B
-    a.op(src=SRC_TR, dst=DST_A)                                         # 16: A = w1
-    a.op(alu=ALU_AND, acc=ACC_A, p=P_RAM, dpl=DPL_INC)                  # 17: A = w1_b, DP = E6_B
-    a.op(alu=ALU_SUB, acc=ACC_A, p=P_RAM)                               # 18: A = w1_b - e6_b
-    a.op(src=SRC_A, dst=DST_L)                                          # 19: L = diff_b
-    a.op(src=SRC_RAM, dst=DST_A, dpl=DPL_DEC)                           # 20: A = e6_b, DP = MASK_B
-    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M)                                 # 21: A = e6_b + M
-    a.op(alu=ALU_AND, acc=ACC_A, p=P_RAM)                               # 22: A = out_b
-    a.op(alu=ALU_OR, acc=ACC_A, p=P_IDB, src=SRC_B)                     # 23: A = out_r|out_g|out_b
-    a.op(src=SRC_A, dst=DST_DR)                                         # 24: DR = shaded, RQM=1!
+    a.op(src=SRC_RAM, dst=DST_B, dpl=DPL_INC)                           # 5: B = e6_r, DP = MASK_G
+    a.op(src=SRC_TR, dst=DST_A, alu=ALU_ADD, acc=ACC_B, p=P_M)          # 6: B = out_r, A = w1
+    a.op(alu=ALU_AND, acc=ACC_A, p=P_RAM, dpl=DPL_INC)                  # 7: A = w1_g, DP = E6_G
+    a.op(alu=ALU_SUB, acc=ACC_A, p=P_RAM)                               # 8: A = w1_g - e6_g
+    a.op(src=SRC_A, dst=DST_L)                                          # 9: L = diff_g
+    a.op(src=SRC_RAM, dst=DST_A, dpl=DPL_DEC)                           # 10: A = e6_g, DP = MASK_G
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M)                                 # 11: A = e6_g + M
+    a.op(alu=ALU_AND, acc=ACC_A, p=P_RAM, dpl=DPL_INC)                  # 12: A = out_g, DP = E6_G
+    a.op(alu=ALU_OR, acc=ACC_B, p=P_IDB, src=SRC_A, dpl=DPL_INC)        # 13: B = out_r|out_g, DP = MASK_B
+    a.op(src=SRC_TR, dst=DST_A)                                         # 14: A = w1
+    a.op(alu=ALU_AND, acc=ACC_A, p=P_RAM, dpl=DPL_INC)                  # 15: A = w1_b, DP = E6_B
+    a.op(alu=ALU_SUB, acc=ACC_A, p=P_RAM)                               # 16: A = w1_b - e6_b
+    a.op(src=SRC_A, dst=DST_L)                                          # 17: L = diff_b
+    a.op(src=SRC_RAM, dst=DST_A, dpl=DPL_DEC)                           # 18: A = e6_b, DP = MASK_B
+    a.op(alu=ALU_ADD, acc=ACC_A, p=P_M)                                 # 19: A = e6_b + M
+    a.op(alu=ALU_AND, acc=ACC_A, p=P_RAM)                               # 20: A = out_b
+    a.op(alu=ALU_OR, acc=ACC_A, p=P_IDB, src=SRC_B)                     # 21: A = out_r|out_g|out_b
+    a.op(src=SRC_A, dst=DST_DR)                                         # 22: DR = shaded, RQM=1!
     a.label("rd_sh_wo")
     a.jcond(COND_RQM, 1, "rd_sh_wo")
     ld_a(R_SHADE_CNT)
@@ -1303,18 +1307,25 @@ def build_program() -> list[int]:
 
     # Main 9-word loop (LP[0..8] at 0xA4..0xAC)
     a.label("c08_lp")
-    wait_in_inline(DST_A, set_rqm=True)
-    st_a(R8_LP + 0)
-    sub_imm_a(0x8000)
+    a.op(src=SRC_DR, dst=DST_NON)
+    dp(R_C_8000)
+    lbl = uid("c08w")
+    a.label(lbl)
+    a.jcond(COND_RQM, 1, lbl)
+    a.op(src=SRC_DRNF, dst=DST_A)
+    a.op(src=SRC_A, dst=DST_TR, alu=ALU_XOR, acc=ACC_A, p=P_RAM)
     a.jcond(COND_ZA, 1, "c08_end")
-    read_seq(R8_LP + 1, 8, set_rqm=True)
+    a.op(src=SRC_DR, dst=DST_NON)
+    dp(R8_LP + 0)
+    a.op(src=SRC_TR, dst=DST_RAM)
+    read_seq(R8_LP + 1, 8, set_rqm=False)
     st_imm(R8_BASE_FLAG, 0)
     a.call("sub_op08_batch")
     st_imm(R8_BASE_FLAG, 1)
     a.call("sub_op08_batch")
     a.jp("c08_lp")
 
-    # Fast 0x8000 -> 0x0000 exit (budget 12.0 cyc at 01:8869..886c)
+    # Fast 0x8000 -> 0x0000 exit (4 cyc << 6.4 cyc budget at 01:8869..886c)
     a.label("c08_end")
     a.ld(DST_DR, 0x0000)
     a.label("c08_we")

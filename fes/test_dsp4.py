@@ -67,7 +67,7 @@ def ref_op0a(a: int, b: int, c: int) -> list[int]:
 def ref_op11(a: int, b: int, c: int, d: int) -> int:
     res = 0
     for v in (a, b, c, d):
-        res = ((res << 4) | (((s16(v) * 0x02A8) >> 15) & 0xF)) & 0xFFFF
+        res = ((res << 4) | (((s16(v) * 0x02AA) >> 15) & 0xF)) & 0xFFFF
     return res
 
 
@@ -380,6 +380,13 @@ def build_suite():
                       [lo, hi, 0xFFFF], 0,
                       [("W", 0x0000), ("W", a), ("W", b), ("T", 20), ("R", 3)]))
 
+    # 2b. OP00 write-discard lo16 then read hi16 (TG3000 05:c6ac / 02:aa11 / 02:ab63 idiom)
+    lo_wd, hi_wd = ref_op00(0x1234, 0x5678)
+    tests.append(("OP00_WR_DISCARD_LO",
+                  [("W", 0x0000), ("W", 0x1234), ("W", 0x5678), ("W", 0x9999), ("R", 2)],
+                  [hi_wd, 0xFFFF], 0,
+                  [("W", 0x0000), ("W", 0x1234), ("W", 0x5678), ("T", 20), ("W", 0x9999), ("R", 2)]))
+
     # 3. OP0A nibble lerp
     for a, b, c in [(0x4000, 0x1234, 0x5678), (0x2000, 0x8765, 0x1234), (0x7FFF, 0x0000, 0x7777)]:
         tests.append((f"OP0A_{a:04X}",
@@ -387,9 +394,15 @@ def build_suite():
                       ref_op0a(a, b, c) + [0xFFFF], 0,
                       [("W", 0x000A), ("W", a), ("W", b), ("W", c), ("T", 100), ("R", 5)]))
 
-    # 4. OP11 nibble packer
-    for a, b, c, d in [(48, 49, 768, 800), (1500, 2000, 0xFFFF, 100)]:
-        tests.append((f"OP11_{a}",
+    # 4. OP11 nibble packer (including edge cases verified against real dsp4.rom)
+    for a, b, c, d in [
+        (48, 49, 768, 800),
+        (1500, 2000, 0xFFFF, 100),
+        (0x1000, 0x2000, 0x3000, 0x4000),
+        (0x0000, 0x7FFF, 0x8000, 0xFFFF),
+        (0x3FFF, 0x0010, 0x0100, 0xF000),
+    ]:
+        tests.append((f"OP11_{a:04X}",
                       [("W", 0x0011), ("W", a), ("W", b), ("W", c), ("W", d), ("R", 2)],
                       [ref_op11(a, b, c, d), 0xFFFF], 0,
                       [("W", 0x0011), ("W", a), ("W", b), ("W", c), ("W", d), ("T", 100), ("R", 2)]))
@@ -673,18 +686,48 @@ def test_cycle_budgets(prog: list[int], data: list[int]) -> int:
     def chk(name: str, cyc: int, budget: int):
         checks.append((name, cyc, budget))
 
-    # 1. OP00 multiply (a->b: 12, b->lo: 16, lo->hi: 12)
-    for tag, a, b in [("norm", 0x1234, 0x0010), ("edge", 0x8000, 0x8000)]:
+    # 1. OP00 multiply (cmd->a: 10, a->b: 6, b->lo: 10, lo->hi: 6, hi->done: 6)
+    #    Use realistic FastROM gaps between inputs so each step measures true
+    #    post-RQM=0 latency rather than 0-cycle host overlap with housekeeping.
+    def xfer_after(sim, kind, val=0, gap=12):
+        sim.wait_rqm()
+        for _ in range(gap):
+            sim.step()
+        if kind == "W":
+            sim.dr = val & 0xFFFF
+            sim.rqm = 0
+        else:
+            sim.rqm = 0
+        c = 0
+        while sim.rqm == 0 and c < 500:
+            sim.step()
+            c += 1
+        return c
+
+    for tag, a, b in [("norm", 0x1234, 0x0010), ("m0_1", 0x0003, 0x4001), ("edge", 0x8000, 0x8000)]:
         sim = DSP4Sim(prog, data)
         sim.read_word()
-        sim.write_word(0x0000)
-        c_b = sim.write_word(a)
-        sim.write_word(b)
-        _, c_lo = sim.read_word()
-        _, c_hi = sim.read_word()
-        chk(f"OP00_{tag}_a->b", c_b, 12)
-        chk(f"OP00_{tag}_b->lo", c_lo, 16)
-        chk(f"OP00_{tag}_lo->hi", c_hi, 12)
+        c_a = xfer_after(sim, "W", 0x0000, gap=0)
+        c_b = xfer_after(sim, "W", a, gap=10)
+        c_lo = xfer_after(sim, "W", b, gap=12)
+        c_hi = xfer_after(sim, "R", gap=11)
+        c_dn = xfer_after(sim, "R", gap=6)
+        checks.append((f"OP00_{tag}_cmd->a", c_a - 1, 10))
+        checks.append((f"OP00_{tag}_a->b", c_b - 1, 6))
+        checks.append((f"OP00_{tag}_b->lo", c_lo - 1, 10))
+        checks.append((f"OP00_{tag}_lo->hi", c_hi - 1, 6))
+        checks.append((f"OP00_{tag}_hi->done", c_dn - 1, 6))
+
+    # 1b. OP11 nibble packer (cmd->w0: 14, w[i]->w[i+1]: 6, w3->out: 20)
+    sim = DSP4Sim(prog, data)
+    sim.read_word()
+    c_11_w0 = xfer_after(sim, "W", 0x0011, gap=0)
+    c_11_rest = [xfer_after(sim, "W", w, gap=22) for w in (0x1000, 0x2000, 0x3000, 0x4000)]
+    checks.append(("OP11_cmd->w0", c_11_w0 - 1, 14))
+    checks.append(("OP11_w0->w1", c_11_rest[0] - 1, 6))
+    checks.append(("OP11_w1->w2", c_11_rest[1] - 1, 6))
+    checks.append(("OP11_w2->w3", c_11_rest[2] - 1, 6))
+    checks.append(("OP11_w3->out", c_11_rest[3] - 1, 20))
 
     # 2. OP06 OAM high table (cmd->w0: 20, w[i]->w[i+1]: 12)
     sim = DSP4Sim(prog, data)
@@ -708,6 +751,7 @@ def test_cycle_budgets(prog: list[int], data: list[int]) -> int:
         + [0x0000, 0x0033, 0x0000, 0x0033, 0x0010, 0x0020, 0x0030, 0x0040]
     )
     c_in = [sim.write_word(w) for w in i45]
+    chk("OP08_init_cmd->i0", c_in[0], 14)
     chk("OP08_init_max_w->w", max(c_in[1:]), 12)
     sim.read_word()  # start word (polled at 01:8773)
     for w in [0, 0, 0x2F, 0x10, 0x2E, 0, 0, 0, 0]:
@@ -728,20 +772,22 @@ def test_cycle_budgets(prog: list[int], data: list[int]) -> int:
         sim.read_word()
     sim.write_word(0x8000)
     _, c_end = sim.read_word()
-    chk("OP08_8000->0000", c_end, 12)
+    chk("OP08_8000->0000", c_end, 6)
 
-    # 4. OP09 w8->ret_2a (12) + sub_oam_emit burst (16)
+    # 4. OP09 w8->ret_2a (6) + sub_oam_emit burst (16)
     sim = DSP4Sim(prog, data)
     sim.read_word()
     sim.write_word(0x0009)
     hdr0 = [0x003C, 0x0039, 0x0000, 0x0000, 0x0078, 0x0004, 0x006C]
     c_h = [sim.write_word(w) for w in hdr0]
+    chk("OP09_cmd->H0", c_h[0], 14)
     chk("OP09_hdr_max_w->w", max(c_h[1:]), 12)
-    seg = [0x006C, 0x9000, 0x0010, 0x0033, 0x0033, 0x0040, 0x0040, 0x1D4C, 0x0040]
+    seg = [0x006C, 0x9000, 0x0010, 0x0033, 0x0033, 0x0040, 0x0040, 0x1D4C]
     for w in seg:
         sim.write_word(w)
-    _, c_2a = sim.read_word()
-    chk("OP09_w8->ret_2a", c_2a, 12)
+    c_2a = xfer_after(sim, "W", 0x0040, gap=12)
+    checks.append(("OP09_w8->ret_2a", c_2a - 1, 6))
+    sim.read_word()  # consume ret_2a
     sim.write_word(0x0005)
     sim.write_word(0x1002)
     sim.write_word(0x0010)
@@ -753,17 +799,16 @@ def test_cycle_budgets(prog: list[int], data: list[int]) -> int:
     chk("OP09_oam_0001->yx", cyx, 16)
     chk("OP09_oam_yx->attr", cattr, 16)
 
-    # 5. OP0A c->out0 (33) and out->out (28)
+    # 5. OP0A c->out0 (33) and out->out (18)
     sim = DSP4Sim(prog, data)
     sim.read_word()
     sim.write_word(0x000A)
     sim.write_word(0x4000)
     sim.write_word(0x1234)
-    sim.write_word(0x5678)
-    _, ca0 = sim.read_word()
-    ca_rest = max(sim.read_word()[1] for _ in range(3))
-    chk("OP0A_c->out0", ca0, 33)
-    chk("OP0A_out->out", ca_rest, 28)
+    ca0 = xfer_after(sim, "W", 0x5678, gap=24)
+    ca_rest = max(xfer_after(sim, "R", gap=22) for _ in range(3))
+    checks.append(("OP0A_c->out0", ca0 - 1, 33))
+    checks.append(("OP0A_out->out", ca_rest - 1, 18))
 
     # 6. OP0F header d[21]->out0 (37), out->out (25), shade w1->shaded (27), emit loop (12/24/36)
     sim = DSP4Sim(prog, data)
@@ -788,7 +833,7 @@ def test_cycle_budgets(prog: list[int], data: list[int]) -> int:
         sim.write_word(w1)
         _, cs = sim.read_word()
         c_sh_max = max(c_sh_max, cs)
-    chk("OP0F_w1->shaded", c_sh_max, 27)
+    chk("OP0F_w1->shaded", c_sh_max, 24)
     cx_v1 = cv1_v2 = cv2_x = 0
     for i in range(24):
         _, cx = sim.read_word()
@@ -986,7 +1031,7 @@ def test_unpolled_tg3000_replay(prog: list[int], data: list[int]) -> int:
             r.uread(31, f"b2_{i}_a")
         r.uread(17, f"b2_{i}_d")
     r.uwrite(0x8000, 50, "8000")        # 01:8a45 STA + RTS + LDX/CPX/BEQ + LDA# + STA (~50 cyc)
-    r.uread(12, "0000", 0x0000)
+    r.uread(6, "0000", 0x0000)          # 01:8869 STA $8000; LDA $8000 (6.4 cyc)
     assert r.poll_read("ffff") == 0xFFFF
 
     # 5. OP09 (02:cc8c + 02:bf66 + 02:cb89 + 02:de7d)
@@ -1004,7 +1049,7 @@ def test_unpolled_tg3000_replay(prog: list[int], data: list[int]) -> int:
     r.uwrite(0x9000, 13, "typ9000")
     for i, w in enumerate([0x0000, 0x0033, 0x0020, 0x0010, 0x0010, 0x4000, 0x0030]):
         r.uwrite(w, 12, f"w{i+2}")
-    r.uread(12, "ret_2a", 0x0020)
+    r.uread(6, "ret_2a", 0x0020)        # 02:cb89 STA $8000; LDA $8000 (6.4 cyc)
     r.uwrite(0xFFF0, 18, "w9")
     r.uwrite(0x3000, 12, "w10")
     # List 1 sprite (border + main)
@@ -1025,13 +1070,46 @@ def test_unpolled_tg3000_replay(prog: list[int], data: list[int]) -> int:
     r.uwrite(0x8000, 18, "8000")
     assert r.poll_read("ffff") == 0xFFFF
 
-    # 6. OP00 (03:f14a), OP06 (02:ae19), OP0A (03:e8af), OP0B (02:d8f7)
+    # 6. OP00 (03:f14a, 02:f13b, 03:eddd, 03:f177, 05:c6ac), OP06 (02:ae19), OP0A (03:e8af, 01:f93d), OP0B (02:d8f7), OP11 (01:e728)
     r = StrictReplay("OP00_tight")
     r.poll_write(0x0000)
     r.uwrite(0x1234, 16, "a")
     r.uwrite(0x0010, 12, "b")
     r.uread(16, "lo", 0x2340)
     r.uread(12, "hi", 0x0001)
+    assert r.poll_read("ffff") == 0xFFFF
+
+    r = StrictReplay("OP00_02f13b_long")
+    r.poll_write(0x0000)
+    r.uwrite(0x1234, 10, "a")           # 03:eddd STZ $8000; NOP; STA $8000 (10.6 cyc)
+    r.uwrite(0x5678, 12, "b")
+    r.uread(11, "lo", 0x0060)           # 02:f13b STA $308000; LDA $308000 (11.3 cyc end-of-lo)
+    r.uread(8, "hi", 0x0626)
+    assert r.poll_read("ffff") == 0xFFFF
+
+    r = StrictReplay("OP00_03f177_edge")
+    r.poll_write(0x0000)
+    r.uwrite(0x8000, 10, "a")
+    r.uwrite(0x8000, 12, "b")
+    r.uread(11, "lo", 0x0000)
+    r.uread(6, "hi", 0x0000)            # 03:f177 BIT $8000; ADC $8000 (6.4 cyc)
+    assert r.poll_read("ffff") == 0xFFFF
+
+    r = StrictReplay("OP00_05c6ac_discard")
+    r.poll_write(0x0000)
+    r.uwrite(0x1234, 12, "a")
+    r.uwrite(0x5678, 12, "b")
+    r.uwrite(0x9999, 12, "discard_lo")  # 05:c6ac STA $308000; CLC; ADC $308000
+    r.uread(12, "hi", 0x0626)
+    assert r.poll_read("ffff") == 0xFFFF
+
+    r = StrictReplay("OP11_01e728")
+    r.poll_write(0x0011)
+    r.uwrite(0x1000, 22, "w0")          # STA $308000; NOP; LDA dp; STA $308000 (22.6 cyc)
+    r.uwrite(0x2000, 22, "w1")
+    r.uwrite(0x3000, 22, "w2")
+    r.uwrite(0x4000, 22, "w3")
+    r.uread(40, "out", ref_op11(0x1000, 0x2000, 0x3000, 0x4000))
     assert r.poll_read("ffff") == 0xFFFF
 
     r = StrictReplay("OP06_tight")
@@ -1049,7 +1127,7 @@ def test_unpolled_tg3000_replay(prog: list[int], data: list[int]) -> int:
     exp_a = ref_op0a(0x4000, 0x1234, 0x5678)
     r.uread(31, "a0", exp_a[0])
     for i in range(1, 4):
-        r.uread(28, f"a{i}", exp_a[i])
+        r.uread(22, f"a{i}", exp_a[i])  # 01:f93d LDA $308000; STA dp; NOP; LDA $308000 (22.6 cyc)
     assert r.poll_read("ffff") == 0xFFFF
 
     r = StrictReplay("OP0B_tight")
