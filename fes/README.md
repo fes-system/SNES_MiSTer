@@ -155,3 +155,6 @@ ids, each ending with the id of the upstream commit it came from. Commits on
   `DSP_LHRomMap`'s `USE_DSPn` (it left the DSP out of the build).
 - `SNES.sdc` keeps only the derives. SNES's own constraints are in
   `fes/port.sdc` and `fes/sdram.toml`.
+- Pad: FES names a pad's buttons by place: A is the bottom one, B the right, X the
+  left and Y the top. The `jn` line puts each SNES button where a
+  real SNES pad has it: A right, B bottom, X top, Y left.
