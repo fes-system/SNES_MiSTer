@@ -285,6 +285,9 @@ parameter CONF_STR = {
 	"-;",
 	"R0,Reset;",
 	"J1,A(SS Fire),B(SS Cursor),X(SS TurboSw),Y(SS Pause),LT(SS Cursor),RT(SS Fire),Select,Start;", // FES: no SaveState button or savestate info strings
+	// FES: a pad's A, B, X, Y are its bottom, right, left and top buttons, so each
+	// SNES button is where a real pad has it. Upstream has no jn line.
+	"jn,B,A,Y,X,L,R,Select,Start;",
 	"V,v",`BUILD_DATE
 };
 
